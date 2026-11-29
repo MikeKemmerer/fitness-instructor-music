@@ -279,10 +279,11 @@ async function closeRoutine(page: Page) {
 }
 async function setSlider(control: Locator, percent: number) {
   await browserExpect(control).toBeEnabled();
+  const position = gainToPosition(percent / 100);
   await control.evaluate((node, value) => {
     (node as HTMLInputElement).value = String(value); node.dispatchEvent(new Event('input', { bubbles: true }));
-  }, percent);
-  await browserExpect(control).toHaveValue(String(percent));
+  }, position);
+  await browserExpect(control).toHaveValue(String(position));
 }
 const workingCopies = (page: Page) => page.evaluate(async () => new Promise<RoutineWorkingCopy[]>((accept, reject) => {
   const request = indexedDB.open('fitness-rehearsal'); request.onerror = () => reject(request.error);
@@ -1026,7 +1027,10 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await duplicate.dispatchEvent('click');
     await browserExpect(timing).toHaveValue('1:60');
     await browserExpect(cue.getByRole('textbox', { name: 'Move / note', exact: true })).toHaveValue(originalNote);
-    await browserExpect(page.getByRole('button', { name: 'Review routine issues', exact: true })).toBeDisabled();
+    const review = page.getByRole('button', { name: 'Review routine issues', exact: true });
+    await browserExpect(review).toBeEnabled();
+    await review.click();
+    await browserExpect(page.locator('#routine-validation')).toBeFocused();
     expect(calls.filter(call => call.method !== 'GET')).toHaveLength(writesBefore);
     await timing.fill(originalTime); await timing.press('Tab');
     await page.locator('.analysis-details > summary').first().click();
@@ -1058,7 +1062,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await player.locator('.analysis-details > summary').first().click();
     await browserExpect(player.getByRole('slider', { name: 'Track level', exact: true }).first()).toHaveValue('125');
     await browserExpect(player.getByRole('slider', { name: 'Track level', exact: true }).first()).toBeDisabled();
-    await browserExpect(player.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue('65');
+    await browserExpect(player.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.65)));
     await browserExpect(player.locator('#panel-edit .draft-identity')).toContainText('Published');
     await browserExpect(player.locator('#panel-edit .draft-identity')).toContainText('Last saved:');
     const originalOrder = await player.locator('details[data-track-id]').evaluateAll(cards => cards.map(card => (card as HTMLElement).dataset.trackId));
