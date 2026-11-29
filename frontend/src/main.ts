@@ -1160,7 +1160,7 @@ const workflowCues = workflowStep(t('workflowCues'), t('workflowAddCues'), () =>
 const workflowTransitions = workflowStep(t('workflowTransitions'), t('workflowReviewTransitions'), () => {
   editor.querySelector<HTMLElement>('#routine-transition-section')?.focus({ preventScroll: true });
 });
-const workflowSave = workflowStep(t('workflowSave'), t('save'), () => save.click());
+const workflowSave = workflowStep(t('workflowSave'), t('workflowSave'), () => save.click());
 const workflowPrepare = workflowStep(t('workflowPrepare'), t('prepareForClass'), () => selectTab('teach'));
 workflowPrepare.button.classList.add('primary');
 routineWorkflow.append(workflowSummary, workflowIntro, workflowDefaultNote, workflowProgress, workflowSteps);

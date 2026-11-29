@@ -3286,6 +3286,7 @@ describe('UI persistence and transport wiring', () => {
     const workflow = nodes.find(node => node.className === 'routine-workflow')!;
     workflow.open = true;
     expect(workflow.querySelectorAll('p')[0]?.textContent).toBe(t('routineSetupIntro'));
+    expect(workflow.querySelectorAll('button').some(node => node.textContent === t('workflowSave'))).toBe(true);
     const status = (label: 'workflowSave' | 'workflowPrepare') => workflow.querySelectorAll('li')
       .find(row => row.querySelectorAll('strong')[0]?.textContent === t(label))!
       .querySelectorAll('span').at(-1)?.textContent;
