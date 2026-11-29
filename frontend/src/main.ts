@@ -34,6 +34,7 @@ import { formatCueTime, parseCueTime } from './cue-time';
 import { cloudErrorMessage, cloudStatusMessage, confirmCloudNavigation,
   recalledCloudSelection, rememberCloudSelection, recalledClassSelection, rememberClassSelection, type CloudSelection } from './cloud-ui';
 import { contentFingerprint, duplicateDraft, hasInvalidCueTimes, renderEditor, sortedCues, type EditorSession } from './editor';
+import { isTransitionsReviewed, transitionSummary } from './transition-review';
 import { createExportPanel } from './export-panel';
 import { createFillerLibrary } from './filler-library';
 import { createMediaLibrary } from './media-library';
@@ -164,27 +165,41 @@ function syncRoutineWorkflow(): void {
   if (dirty && !workflowWasDirty && routineOpen && canEdit()) routineWorkflow.open = true;
   workflowWasDirty = dirty;
   const cueCount = draft.tracks.reduce((total, track) => total + track.cues.length, 0);
+  const hasMusic = draft.tracks.length > 0;
+  const reviewed = isTransitionsReviewed(draft);
   const saved = persistedRevision !== null && !dirty;
   const prepared = !!loaded && preparedClassKey === classKey()
     && contentFingerprint(loaded) === contentFingerprint(draft);
-  const complete = Number(draft.tracks.length > 0) + Number(saved) + Number(prepared);
+  const editing = canEdit();
+  const complete = editing
+    ? Number(hasMusic) + Number(reviewed) + Number(saved) + Number(prepared) : Number(prepared);
+  const total = editing ? 4 : 1;
+  workflowProgress.max = total;
   workflowProgress.value = complete;
-  workflowProgress.setAttribute('aria-valuetext', t('workflowProgress', { complete, total: 3 }));
-  workflowProgressText.textContent = t('workflowProgress', { complete, total: 3 });
-  workflowMusic.status.textContent = draft.tracks.length ? trackCount(draft.tracks.length) : t('workflowMusicMissing');
-  workflowMusic.button.disabled = routineWorkflowBusy() || draft.locked || !canEdit();
+  workflowProgress.setAttribute('aria-valuetext', t('workflowProgress', { complete, total }));
+  workflowProgressText.textContent = t('workflowProgress', { complete, total });
+  workflowMusic.status.textContent = hasMusic ? trackCount(draft.tracks.length) : t('workflowMusicMissing');
+  workflowMusic.button.disabled = routineWorkflowBusy() || draft.locked || !editing;
+  workflowMusic.setDone(hasMusic);
   workflowCues.status.textContent = t('workflowCueCount', { count: cueCount });
-  workflowCues.button.disabled = routineWorkflowBusy() || !draft.tracks.length || draft.locked || !canEdit();
-  workflowTransitions.status.textContent = t('workflowTransitionSummary', {
-    fade: t(draft.crossfadeMode === 'sweet' ? 'crossfadeSweet' : 'crossfadeFixed'),
-    filler: t(draft.filler.mode),
-  });
-  workflowTransitions.button.disabled = routineWorkflowBusy() || draft.locked || !canEdit();
+  workflowCues.button.disabled = routineWorkflowBusy() || !hasMusic || draft.locked || !editing;
+  workflowCues.setDone(cueCount > 0);
+  workflowTransitions.status.textContent = transitionSummary(draft);
+  workflowTransitions.button.disabled = routineWorkflowBusy() || draft.locked || !editing;
+  workflowTransitions.setDone(reviewed);
   workflowSave.status.textContent = t(saved ? 'saved' : 'unsaved');
   workflowSave.button.disabled = save.disabled;
+  workflowSave.setDone(saved);
   workflowPrepare.status.textContent = t(prepared ? 'prepared' : 'notPrepared');
   workflowPrepare.button.disabled = prepare.disabled;
-  for (const step of [workflowMusic, workflowCues, workflowTransitions, workflowSave]) step.row.hidden = !canEdit();
+  workflowPrepare.setDone(prepared);
+  for (const step of [workflowMusic, workflowCues, workflowTransitions, workflowSave]) step.row.hidden = !editing;
+  const steps = [workflowMusic, workflowCues, workflowTransitions, workflowSave, workflowPrepare];
+  const next = steps.find(step => !step.row.hidden && step !== workflowCues && !step.row.classList.contains('step-done'));
+  for (const step of steps) {
+    if (step === next) step.row.setAttribute('aria-current', 'step');
+    else step.row.removeAttribute('aria-current');
+  }
   workflowDefaultNote.hidden = persistedRevision !== null || draft.name !== t('newName');
   routineWorkflow.hidden = !routineOpen;
 }
@@ -1130,22 +1145,32 @@ workflowSummary.append(workflowSummaryText, workflowProgressText);
 const workflowIntro = element('p', 'muted', t('routineSetupIntro'));
 const workflowDefaultNote = element('p', 'muted routine-default-note', t('routineDefaultsNote'));
 const workflowProgress = element('progress');
-workflowProgress.max = 3;
+workflowProgress.max = 4;
 workflowProgress.setAttribute('aria-label', t('routineSetup'));
 const workflowSteps = element('ol', 'routine-workflow-steps');
 const workflowStep = (label: string, action: string, callback: () => void) => {
-  const row = element('li', 'routine-workflow-step');
+  const row = element('li', 'routine-workflow-step step-todo');
+  const mark = element('input', 'step-mark');
+  mark.type = 'checkbox';
+  mark.disabled = true;
   const copy = element('div', 'routine-workflow-copy');
   const title = element('strong', '', label);
+  title.id = `setup-step-${crypto.randomUUID()}`;
+  mark.setAttribute('aria-labelledby', title.id);
   const status = element('span', 'muted');
   const button = element('button', 'button', action);
   button.type = 'button';
   button.addEventListener('click', callback);
   button.classList.add('routine-workflow-action');
   copy.append(title, status);
-  row.append(copy, button);
+  row.append(mark, copy, button);
   workflowSteps.append(row);
-  return { row, title, status, button };
+  const setDone = (done: boolean) => {
+    row.classList.toggle('step-done', done);
+    row.classList.toggle('step-todo', !done);
+    mark.checked = done;
+  };
+  return { row, title, status, button, setDone };
 };
 const focusWorkflowTarget = (target: HTMLElement | null) => {
   if (!target) return;
@@ -1167,6 +1192,8 @@ const workflowCues = workflowStep(t('workflowCues'), t('workflowAddCues'), () =>
 });
 const workflowTransitions = workflowStep(t('workflowTransitions'), t('workflowReviewTransitions'), () => {
   const section = editor.querySelector<HTMLElement>('#routine-transition-section');
+  const details = section?.querySelector<HTMLDetailsElement>('.transition-details');
+  if (details) details.open = true;
   const heading = section?.querySelector<HTMLElement>('h2');
   if (heading) heading.tabIndex = -1;
   focusWorkflowTarget(heading ?? section);
@@ -2138,6 +2165,10 @@ function refreshDraft(structural: boolean, grouped = !structural): void {
       const target = validationTarget(error);
       const link = element('a', '', t(target.label));
       link.setAttribute('href', `#${target.id}`);
+      if (target.id === 'routine-transition-section') link.addEventListener('click', () => {
+        const details = editor.querySelector<HTMLDetailsElement>('.transition-details');
+        if (details) details.open = true;
+      });
       item.append(element('span', '', validationMessage(error)), link);
       list.append(item);
     }
@@ -2154,6 +2185,7 @@ function refreshDraft(structural: boolean, grouped = !structural): void {
       cachedProfile: getTrackFadeProfile, preparedProfile: player.preparedProfile, incompleteSequence: composition?.pending,
       isBusy: () => editorBusy || transportOperation.pending || shell.classList.contains('class-mode'), canEdit,
       isCurrent: () => !appDisposed && draft === editingDraft && activeTab === 'edit',
+      reviewChanged: () => syncRoutineWorkflow(),
     });
   } else editorSession?.refreshTiming?.();
   routineSelect.replaceChildren();

@@ -642,6 +642,24 @@ describe('uploaded audio management HTTP (synthetic Blob store)', () => {
     expect((await api.handle(request('library/songs/missing/intake', 'PUT', atRevision(headers, 0), { filename: 'Unknown.wav', duration: 5 }))).status).toBe(404);
   });
 
+  it('describes intake-only songs from the routines that use them until someone edits their metadata', async () => {
+    const { api, headers, asset } = await managementFixture();
+    const input = routine(asset);
+    input.routine.tracks[0]!.artist = 'Plex Artist';
+    await api.routines.create(headers, input);
+    const path = `library/songs/${asset.id}`;
+    expect((await api.handle(request(`${path}/intake`, 'PUT', atRevision(headers, 0), { filename: 'Original.wav', duration: 61 }))).status).toBe(200);
+    const described = { revision: 1, title: '<literal song>', artist: 'Plex Artist', bpm: 120, filename: 'Original.wav', duration: 61 };
+    expect(JSON.parse(String((await api.handle(request(`${path}/metadata`, 'GET', headers))).body))).toEqual({ metadata: described });
+    expect(JSON.parse(String((await api.handle(request('library/songs', 'GET', headers))).body)).items[0].metadata).toEqual(described);
+    expect((await api.library.list(headers)).items[0]).toMatchObject({ title: '<literal song>', artist: 'Plex Artist', bpm: 120, duration: 61 });
+    const edited = await api.managed.put(atRevision(headers, 1), 'song', asset.id, { title: 'Mine', artist: '' });
+    expect(edited.metadata).toEqual({ revision: 2, title: 'Mine', artist: '', filename: 'Original.wav', duration: 61 });
+    expect((await api.managed.metadata(headers, 'song', asset.id)).metadata).toEqual(edited.metadata);
+    expect((await api.library.list(headers)).items[0]).toMatchObject({ title: 'Mine', duration: 61 });
+    expect((await api.library.list(headers)).items[0]).not.toHaveProperty('bpm');
+  });
+
   it.each([{ filename: '../audio.wav', duration: 1 }, { filename: 'C:\\audio.wav', duration: 1 }, { filename: '.', duration: 1 },
     { filename: 'x'.repeat(301), duration: 1 }, { filename: 'valid.wav', duration: 0 }, { filename: 'valid.wav', duration: 1201 },
     { filename: 'valid.wav', duration: '10' }, { filename: 'valid.wav', duration: null }, { filename: 'valid.wav', duration: 1, title: 'extra' }])(

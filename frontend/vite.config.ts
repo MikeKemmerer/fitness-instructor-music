@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { readArtifact } from '../infra/deploy.mjs';
 import { codecCacheEntries, validateCodecDistribution } from '../infra/licensed-codecs.mjs';
+import { stampAppVersion } from './build-info.mjs';
 
 const buildId = new Date().toISOString();
 const appVersion = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version;
@@ -26,6 +27,8 @@ export default defineConfig({
       const worker = resolve(outputDirectory, 'sw.js');
       const codecs = validateCodecDistribution(readArtifact(outputDirectory), { required: true });
       writeFileSync(worker, `${readFileSync(worker, 'utf8')}\nself.REHEARSAL_BUILD_ID = ${JSON.stringify(buildId)};\nself.REHEARSAL_HOSTED = ${JSON.stringify(hostedPilot)};\nself.REHEARSAL_CODECS = ${JSON.stringify(codecCacheEntries(codecs))};\n`);
+      const signIn = resolve(outputDirectory, 'signin.html');
+      writeFileSync(signIn, stampAppVersion(readFileSync(signIn, 'utf8'), appVersion));
       // Split-origin topology (frontend on Static Web Apps, API on a standalone Function App):
       // overwrite the safe, same-origin default only when VITE_API_ORIGIN is set for this build.
       const apiOrigin = process.env.VITE_API_ORIGIN?.replace(/\/+$/, '');
