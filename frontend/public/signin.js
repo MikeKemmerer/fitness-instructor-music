@@ -32,7 +32,7 @@ export function isCloudSession(value) {
     && typeof value.csrfToken === 'string' && value.csrfToken.trim());
 }
 
-export async function requestAuth(path, options, fetcher = window.fetch.bind(window), timeoutMs = 10_000, storage = window.localStorage) {
+export async function requestAuth(path, options, fetcher = window.fetch.bind(window), timeoutMs = 10_000, storage = null) {
   if (!['/api/auth/session', '/api/auth/login', '/api/auth/logout'].includes(path)) throw new Error('auth_failed');
   const controller = new AbortController();
   let timer;
@@ -41,7 +41,7 @@ export async function requestAuth(path, options, fetcher = window.fetch.bind(win
   });
   const request = async () => {
     let token;
-    try { token = storage.getItem(SESSION_TOKEN_KEY); } catch {}
+    try { token = storage?.getItem(SESSION_TOKEN_KEY); } catch {}
     const headers = { ...(options?.headers ?? {}) };
     if (typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token)) headers.Authorization = `Bearer ${token}`;
     const response = await fetcher(API_ORIGIN + path, {
@@ -55,7 +55,9 @@ export async function requestAuth(path, options, fetcher = window.fetch.bind(win
   finally { clearTimeout(timer); }
 }
 
-export async function signIn({ username, password, fetch: fetcher, storage, replace, resetId, timeoutMs }) {
+export async function signIn({ username, password, fetch: fetcher, storage, tokenStorage, replace, resetId, timeoutMs, useBearer = Boolean(API_ORIGIN) }) {
+  if (storage.getItem(SESSION_TOKEN_KEY) !== null) storage.removeItem(SESSION_TOKEN_KEY);
+  if (!useBearer) tokenStorage?.removeItem(SESSION_TOKEN_KEY);
   const previousReset = storage.getItem(accessKeys.reset);
   if (previousReset?.startsWith('logout:') || previousReset?.startsWith('signin:')) throw new Error('auth_busy');
   const previousUser = storage.getItem(accessKeys.user);
@@ -66,7 +68,7 @@ export async function signIn({ username, password, fetch: fetcher, storage, repl
   };
   let currentSession;
   try {
-    currentSession = await requestAuth('/api/auth/session', { method: 'GET' }, fetcher, timeoutMs, storage);
+    currentSession = await requestAuth('/api/auth/session', { method: 'GET' }, fetcher, timeoutMs, tokenStorage);
     if (!isCloudSession(currentSession)) throw new Error('auth_failed');
   } catch (error) {
     if (error?.status !== 401) throw error;
@@ -76,16 +78,15 @@ export async function signIn({ username, password, fetch: fetcher, storage, repl
   if (currentSession) headers['X-CSRF-Token'] = currentSession.csrfToken;
   const session = await requestAuth('/api/auth/login', {
     method: 'POST', headers, body: JSON.stringify({ username, password }),
-  }, fetcher, timeoutMs, storage);
+  }, fetcher, timeoutMs, tokenStorage);
   if (!isCloudSession(session)) throw new Error('auth_failed');
   assertCurrent();
-  if (typeof session.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(session.token)) {
-    storage.setItem(SESSION_TOKEN_KEY, session.token);
-  }
+  if (useBearer && (typeof session.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(session.token) || !tokenStorage)) throw new Error('auth_failed');
   let remembered;
   try { remembered = JSON.parse(previousUser ?? 'null'); } catch {}
   if (remembered?.id !== session.user.id || remembered?.authVersion !== session.user.authVersion
     || remembered?.role !== session.user.role) storage.setItem(accessKeys.reset, `switch:${resetId()}`);
+  if (useBearer) tokenStorage.setItem(SESSION_TOKEN_KEY, session.token);
   replace('/');
 }
 
@@ -125,6 +126,7 @@ export function createAccessFeedback(status, owner, platform) {
 }
 
 export function startSignInPage(owner = document, platform = window) {
+  try { platform.localStorage.removeItem(SESSION_TOKEN_KEY); } catch {}
   const form = owner.getElementById('signin-form');
   const username = owner.getElementById('signin-username');
   const password = owner.getElementById('signin-password');
@@ -151,7 +153,8 @@ export function startSignInPage(owner = document, platform = window) {
     try {
       const attempt = signIn({
         username: username.value.trim(), password: password.value, fetch: platform.fetch.bind(platform),
-        storage: platform.localStorage, replace: url => { if (feedback.active && current === generation) platform.location.replace(url); },
+        storage: platform.localStorage, tokenStorage: platform.sessionStorage,
+        replace: url => { if (feedback.active && current === generation) platform.location.replace(url); },
         resetId: () => platform.crypto.randomUUID(),
       });
       password.value = '';

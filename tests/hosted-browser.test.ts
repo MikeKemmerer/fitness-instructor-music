@@ -12,6 +12,7 @@ import { derivePassword } from '../api/src/cloud/auth';
 import { BlobConflict, type BlobStore, type StoredBlob } from '../api/src/cloud/store';
 import type { FillerRecording } from '../shared/routine';
 import type { PlaylistWorkingCopy, RoutineWorkingCopy } from '../frontend/src/offline';
+import { gainToPosition } from '../frontend/src/ui';
 
 const dist = process.env.HOSTED_TEST_DIST ? resolve(process.env.HOSTED_TEST_DIST)
   : fileURLToPath(new URL('../frontend/dist/', import.meta.url));
@@ -702,7 +703,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     expect(cookies).toHaveLength(1);
     expect(cookies[0]).toMatchObject({ secure: true, httpOnly: true, sameSite: 'None', path: '/' });
     expect(await page.evaluate(() => document.cookie)).toBe('');
-    expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain(cookies[0]!.value);
+    expect(await page.evaluate(value => JSON.stringify({ ...localStorage }).includes(value), cookies[0]!.value)).toBe(false);
     await screenshot(page, 'cloud');
   }));
 
@@ -1025,7 +1026,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await duplicate.dispatchEvent('click');
     await browserExpect(timing).toHaveValue('1:60');
     await browserExpect(cue.getByRole('textbox', { name: 'Move / note', exact: true })).toHaveValue(originalNote);
-    await browserExpect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await browserExpect(page.getByRole('button', { name: 'Review routine issues', exact: true })).toBeDisabled();
     expect(calls.filter(call => call.method !== 'GET')).toHaveLength(writesBefore);
     await timing.fill(originalTime); await timing.press('Tab');
     await page.locator('.analysis-details > summary').first().click();
@@ -1249,7 +1250,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const recording = catalog.fillers[0] as FillerRecording;
     expect(recording).toMatchObject({ name: 'UserFiller', duration: 1 });
     await browserExpect(library(page).locator('.filler-builtins li')).toHaveText([
-      'Lo-fi instrumental (CC0): 120 BPM', 'Synthetic soft: 100 BPM', 'Synthetic bright: 100 BPM', 'Synthetic drums: 100 BPM',
+      'Lo-fi instrumental (CC0): 120 BPM', 'Synthetic soft: 100 BPM', 'Synthetic bright: 100 BPM', 'Synthetic drums: 100 BPM', 'Silence: BPM not measured',
     ]);
     const analysisPath = `/api/fillers/${recording.id}/analysis`;
     await library(page).getByRole('combobox', { name: 'Custom recordings', exact: true }).selectOption({ label: 'UserFiller (1 s)' });
@@ -1294,7 +1295,9 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await setSlider(page.getByRole('slider', { name: 'Filler level', exact: true }), Number('0.5') * 100);
     await page.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('timed');
     await page.getByRole('spinbutton', { name: 'Filler duration (seconds)', exact: true }).fill('2');
-    await page.getByRole('group', { name: 'Between tracks', exact: true }).getByRole('spinbutton', { name: 'Crossfade (seconds)', exact: true }).fill('0');
+    const transitions = page.locator('#routine-transition-section');
+    await transitions.getByRole('combobox', { name: 'Crossfade style', exact: true }).selectOption('fixed');
+    await transitions.getByRole('spinbutton', { name: 'Crossfade (seconds)', exact: true }).fill('0');
     page.on('dialog', dialog => dialog.accept());
     await upload(page);
     await openRoutineActions(page);
@@ -1335,7 +1338,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const publicationId = publication.id;
     await player.locator('.routine-library-rows').getByRole('button', { name: 'Open Two-song practice', exact: true }).click();
     await browserExpect(player.getByRole('combobox', { name: 'Filler sound', exact: true }).locator('option:checked')).toHaveText('UserFiller (1 s)');
-    await browserExpect(player.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue('50');
+    await browserExpect(player.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.5)));
     const assetGets = calls.slice(playerStart).filter(call => call.path.startsWith(`/api/media/${recording.asset.id}`));
     expect(assetGets.length).toBeGreaterThanOrEqual(2);
     expect(assetGets.every(call => call.method === 'GET' && call.status === 200

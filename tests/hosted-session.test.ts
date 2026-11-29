@@ -39,7 +39,7 @@ function memoryStorage(previous: string | null = marker()) {
 function sessionHarness(previous: string | null = marker()) {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response());
   return {
-    fetch: fetcher, client: createCloudClient({ fetch: fetcher }), storage: memoryStorage(previous),
+    fetch: fetcher, client: createCloudClient({ fetch: fetcher }), storage: memoryStorage(previous), tokenStorage: memoryStorage(null),
     events: new EventTarget() as unknown as HostedSessionDependencies['events'],
     replace: vi.fn<(url: string) => void>(), deleteDatabase: vi.fn<() => Promise<void>>().mockResolvedValue(),
     resetId: () => 'reset-test',
@@ -293,6 +293,13 @@ describe('hosted session admission', () => {
 });
 
 describe('hosted cross-tab invalidation', () => {
+  it('removes a legacy local token before admitting a hosted session', async () => {
+    const harness = sessionHarness();
+    harness.storage.values.set('fitness-cloud-session-token', 'a'.repeat(43));
+    expect(await establishHostedSession(harness)).toBe(true);
+    expect(harness.storage.getItem('fitness-cloud-session-token')).toBeNull();
+  });
+
   it('registers before the pending session check and prevents a late admission', async () => {
     const harness = sessionHarness();
     const pending = deferred<Response>();
@@ -310,12 +317,14 @@ describe('hosted cross-tab invalidation', () => {
 
   it.each([hostedResetKey, hostedUserKey, null])('stops an admitted tab for the session signal %s', async key => {
     const harness = sessionHarness();
+    harness.tokenStorage.values.set('fitness-cloud-session-token', 'a'.repeat(43));
     expect(await establishHostedSession(harness)).toBe(true);
     const order: string[] = [];
     harness.events.addEventListener(hostedInvalidationEvent, () => order.push('stop'));
     harness.replace.mockImplementation(() => { order.push('replace'); });
     storageEvent(harness.events, key, key === hostedResetKey ? 'reset-other' : null, 'member-a');
     expect(order).toEqual(['stop', 'replace']);
+    expect(harness.tokenStorage.getItem('fitness-cloud-session-token')).toBeNull();
     storageEvent(harness.events, hostedUserKey, null, 'member-a');
     expect(harness.replace).toHaveBeenCalledOnce();
   });
@@ -576,6 +585,7 @@ describe('hosted bootstrap ordering and local compatibility', () => {
 
 interface SignoutDependencies {
   storage: HostedSessionDependencies['storage'];
+  tokenStorage: HostedSessionDependencies['storage'];
   cacheStorage: Pick<CacheStorage, 'keys' | 'delete'>;
   database: Pick<IDBFactory, 'deleteDatabase'>;
   replace: (url: string) => void;
@@ -598,6 +608,8 @@ interface SignInDependencies {
   password: string;
   fetch: typeof fetch;
   storage: HostedSessionDependencies['storage'];
+  tokenStorage: HostedSessionDependencies['storage'];
+  useBearer?: boolean;
   replace: (url: string) => void;
   resetId: () => string;
   timeoutMs?: number;
@@ -637,7 +649,7 @@ describe('access page feedback deadlines', () => {
 
 function signinHarness(previous: string | null = marker()) {
   return {
-    username: 'instructor', password: 'test-password', storage: memoryStorage(previous),
+    username: 'instructor', password: 'test-password', storage: memoryStorage(previous), tokenStorage: memoryStorage(null),
     fetch: vi.fn<typeof fetch>().mockResolvedValue(response()),
     replace: vi.fn<(url: string) => void>(), resetId: () => 'signin-test',
   };
@@ -724,8 +736,24 @@ describe('sign-in with real CloudApi handler and synthetic cookie/Blob stores', 
     expect(await establishHostedSession(harness)).toBe(true);
     jar.fetch.mockClear();
     jar.replies.length = 0;
-    return { ...harness, jar, stopAudio, username: 'instructor', password };
+    return { ...harness, jar, stopAudio, username: 'instructor', password, useBearer: true };
   }
+
+  it('uses the tab token without cookies for session, API requests, and server logout', async () => {
+    const harness = await admittedCookie();
+    await signin.signIn(harness);
+    harness.jar.setCookie('');
+    const client = createCloudClient({ fetch: harness.fetch, storage: harness.tokenStorage });
+    expect(await establishHostedSession({ ...harness, client,
+      events: new EventTarget() as HostedSessionDependencies['events'] })).toBe(true);
+    await client.request('/api/routines');
+    const logout = signoutHarness();
+    await signout.purgeHostedSession({ ...logout, storage: harness.storage, tokenStorage: harness.tokenStorage, fetch: harness.fetch });
+    expect(harness.tokenStorage.getItem('fitness-cloud-session-token')).toBeNull();
+    expect(harness.jar.replies.slice(-2)).toEqual([
+      { path: '/api/auth/session', status: 200 }, { path: '/api/auth/logout', status: 200 },
+    ]);
+  });
 
   it('rejects cookie login without CSRF, then accepts GET-CSRF/login without resetting or purging the same account', async () => {
     const harness = await admittedCookie();
@@ -739,15 +767,16 @@ describe('sign-in with real CloudApi handler and synthetic cookie/Blob stores', 
     await signin.signIn(harness);
     expect(harness.jar.replies).toEqual([{ path: '/api/auth/session', status: 200 }, { path: '/api/auth/login', status: 200 }]);
     expect(harness.jar.cookie()).not.toBe(originalCookie);
-    expect(harness.storage.setItem).toHaveBeenCalledExactlyOnceWith('fitness-cloud-session-token', expect.any(String));
+    expect(harness.tokenStorage.setItem).toHaveBeenCalledExactlyOnceWith('fitness-cloud-session-token', expect.any(String));
     expect(harness.stopAudio).not.toHaveBeenCalled();
     expect(assertLocal).not.toThrow();
     expect(await establishHostedSession({ ...harness, client: createCloudClient({ fetch: harness.fetch }),
       events: new EventTarget() as HostedSessionDependencies['events'] })).toBe(true);
     expect(harness.deleteDatabase).not.toHaveBeenCalled();
     expect(harness.storage.values.get(hostedUserKey)).toBe(marker());
-    expect(harness.storage.values.get('fitness-cloud-session-token')).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(harness.storage.values.size).toBe(2);
+    expect(harness.tokenStorage.values.get('fitness-cloud-session-token')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(harness.storage.values.has('fitness-cloud-session-token')).toBe(false);
+    expect(harness.storage.values.size).toBe(1);
     const current = parseCloudSession(await (await harness.fetch('/api/auth/session', { credentials: 'same-origin' })).json())!;
     const writes = JSON.stringify(harness.storage.setItem.mock.calls);
     expect(writes).not.toContain(current.csrfToken);
@@ -803,7 +832,7 @@ describe('sign-in with real CloudApi handler and synthetic cookie/Blob stores', 
       // A fresh session token is stored on every successful login (bearer-token fallback for the
       // cross-site cookie), but the hostedUserKey/hostedResetKey markers stay untouched since the
       // admitted identity itself is unchanged -- no cross-tab invalidation should be triggered.
-      expect(harness.storage.setItem).toHaveBeenCalledExactlyOnceWith('fitness-cloud-session-token', expect.any(String));
+      expect(harness.tokenStorage.setItem).toHaveBeenCalledExactlyOnceWith('fitness-cloud-session-token', expect.any(String));
       expect(harness.storage.removeItem).not.toHaveBeenCalled();
       expect(harness.stopAudio).not.toHaveBeenCalled();
       expect(assertLocal).not.toThrow();
@@ -857,6 +886,28 @@ describe('sign-in with real CloudApi handler and synthetic cookie/Blob stores', 
 });
 
 describe('public custom sign-in', () => {
+  it('removes legacy local tokens and does not persist bearer credentials for same-origin sign-in', async () => {
+    const harness = signinHarness();
+    harness.storage.values.set('fitness-cloud-session-token', 'a'.repeat(43));
+    harness.tokenStorage.values.set('fitness-cloud-session-token', 'b'.repeat(43));
+    harness.fetch.mockImplementation(async () => response({ ...principal(), token: 'c'.repeat(43) }));
+    await signin.signIn(harness);
+    expect(harness.storage.getItem('fitness-cloud-session-token')).toBeNull();
+    expect(harness.tokenStorage.getItem('fitness-cloud-session-token')).toBeNull();
+    expect(harness.tokenStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a tab token when an account switch cannot be guarded', async () => {
+    const harness = signinHarness();
+    harness.tokenStorage.values.set('fitness-cloud-session-token', 'a'.repeat(43));
+    harness.fetch.mockImplementation(async (_path, options) => response(options?.method === 'POST'
+      ? { ...principal('member-b'), token: 'b'.repeat(43) } : principal()));
+    harness.storage.setItem.mockImplementation(() => { throw new Error('storage_failed'); });
+    await expect(signin.signIn({ ...harness, useBearer: true })).rejects.toThrow('storage_failed');
+    expect(harness.tokenStorage.getItem('fitness-cloud-session-token')).toBe('a'.repeat(43));
+    expect(harness.replace).not.toHaveBeenCalled();
+  });
+
   it('gets the current CSRF in memory before login without resetting the same admitted account', async () => {
     const harness = signinHarness();
     harness.fetch.mockImplementation(async () => {
@@ -1054,7 +1105,7 @@ function signoutHarness(outcome: 'success' | 'blocked' | 'error' | 'pending' = '
   const names = new Set(['fitness-rehearsal-v1', 'fitness-rehearsal-v2', 'unrelated-app']);
   return {
     fetch: vi.fn<typeof fetch>().mockResolvedValueOnce(response()).mockResolvedValue(new Response(null, { status: 204 })),
-    storage, names, cacheStorage: {
+    storage, tokenStorage: memoryStorage(null), names, cacheStorage: {
       keys: vi.fn(async () => [...names]),
       delete: vi.fn(async (name: string) => names.delete(name)),
     },

@@ -68,6 +68,8 @@ release receipt; the earlier Azure deployment does not establish their availabil
 
 Server sessions last 12 hours. Ordinary expiry marks cloud access as requiring sign-in without stopping music, redirecting, purging downloads or disabling local class controls. Previously admitted prepared classes remain usable when offline or expired. Explicit sign-out or account switching is different: it invalidates other tabs and removes this app's private browser data. Offline copies cannot be remotely revoked. Keep the foreground app open during class; crash/reload recovery and real iPhone/Bluetooth reliability are not established by desktop tests.
 
+When a separate API origin requires a bearer fallback, it is kept in the current tab's session storage, not local storage. Other tabs may need their own sign-in; session storage remains accessible to scripts, unlike an HttpOnly cookie.
+
 The standalone local build does not contact Azure or Plex and has no cloud login. Browser imports stay in this browser's IndexedDB; choosing a file does not upload it anywhere.
 
 - Two generated demo songs, explicit local imports, or **From Audio Library** alongside Import audio in Routines and Settings playlists. Online owner/editor browsing reads metadata pages first; offline browsing offers only known audio with matching cached bytes/hash, not the entire Cloud catalog. Selected songs append in selection order with fresh IDs, empty cues and no duplicate upload. Preview is available after insertion, not inside the picker.

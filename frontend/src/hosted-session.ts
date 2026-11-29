@@ -1,5 +1,5 @@
 import { apiOrigin, cloudClient, CloudRequestError, fetchCloudSession, parseCloudIdentity, parseCloudSession,
-  type CloudClient, type CloudIdentity } from './cloud-client';
+  SESSION_TOKEN_STORAGE_KEY, type CloudClient, type CloudIdentity } from './cloud-client';
 
 export const hostedUserKey = 'fitness-hosted-user';
 export const hostedResetKey = 'fitness-hosted-reset';
@@ -57,6 +57,7 @@ export interface HostedSessionDependencies {
   resetId: () => string;
   timeoutMs?: number;
   client?: CloudClient;
+  tokenStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 }
 
 export async function establishHostedSession(dependencies: HostedSessionDependencies): Promise<boolean> {
@@ -67,6 +68,7 @@ export async function establishHostedSession(dependencies: HostedSessionDependen
     if (!invalidated) {
       invalidated = true;
       client.invalidate();
+      try { dependencies.tokenStorage?.removeItem(SESSION_TOKEN_STORAGE_KEY); } catch {}
       events.dispatchEvent(new Event(hostedInvalidationEvent));
       replace(url);
     }
@@ -88,6 +90,7 @@ export async function establishHostedSession(dependencies: HostedSessionDependen
     let remembered: string | null;
     let resetting: string | null;
     try {
+      if (storage.getItem(SESSION_TOKEN_STORAGE_KEY) !== null) storage.removeItem(SESSION_TOKEN_STORAGE_KEY);
       remembered = storage.getItem(hostedUserKey);
       resetting = storage.getItem(hostedResetKey);
     } catch { throw new HostedSessionError('hostedStorageFailed'); }
@@ -100,7 +103,7 @@ export async function establishHostedSession(dependencies: HostedSessionDependen
       throw new CloudRequestError('session_changed');
     };
     let session;
-    try { session = await fetchCloudSession(dependencies.fetch, dependencies.timeoutMs, apiOrigin, storage); }
+    try { session = await fetchCloudSession(dependencies.fetch, dependencies.timeoutMs, apiOrigin, dependencies.tokenStorage); }
     catch (error) {
       if (invalidated) return false;
       const identity = readHostedIdentity(remembered);
@@ -146,6 +149,7 @@ export function startHostedSession(): Promise<boolean> {
   try {
     return establishHostedSession({
       fetch: window.fetch.bind(window), storage: window.localStorage, events: window,
+      tokenStorage: window.sessionStorage,
       replace: url => window.location.replace(url),
       deleteDatabase: () => {
         try { window.indexedDB.deleteDatabase('fitness-plex'); } catch {}

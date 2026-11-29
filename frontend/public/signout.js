@@ -34,7 +34,7 @@ export function deleteLocalDatabase(database) {
   });
 }
 
-export async function purgeHostedSession({ storage, cacheStorage, database, replace, resetId,
+export async function purgeHostedSession({ storage, tokenStorage, cacheStorage, database, replace, resetId,
   fetch: fetcher = globalThis.fetch, events, retireWorkers = async () => {}, timeoutMs = 15_000 }) {
   const reset = `logout:${resetId()}`;
   storage.setItem(signoutKeys.reset, reset);
@@ -75,14 +75,15 @@ export async function purgeHostedSession({ storage, cacheStorage, database, repl
   };
   try {
     checkLogout();
-    const session = await requestAuth('/api/auth/session', { method: 'GET' }, fetcher, timeoutMs, storage);
+    const session = await requestAuth('/api/auth/session', { method: 'GET' }, fetcher, timeoutMs, tokenStorage);
     checkLogout();
     if (!isCloudSession(session)) throw new Error('auth_failed');
-    await requestAuth('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': session.csrfToken } }, fetcher, timeoutMs, storage);
+    await requestAuth('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': session.csrfToken } }, fetcher, timeoutMs, tokenStorage);
   } catch (error) {
     if (error?.status !== 401) throw new Error('server_logout_failed');
   }
   checkLogout();
+  tokenStorage?.removeItem('fitness-cloud-session-token');
   storage.removeItem(signoutKeys.reset);
   replace(logoutUrl);
 }
@@ -105,7 +106,7 @@ export function startSignOutPage(owner = document) {
     feedback.show('Removing this app\'s local data before signing out...');
     try {
       await purgeHostedSession({
-        storage: window.localStorage, cacheStorage: window.caches, database: window.indexedDB,
+        storage: window.localStorage, tokenStorage: window.sessionStorage, cacheStorage: window.caches, database: window.indexedDB,
         fetch: window.fetch.bind(window), events: window,
         retireWorkers: () => retireHostedWorkers(window.navigator.serviceWorker),
         replace: url => window.location.replace(url), resetId: () => window.crypto.randomUUID(),

@@ -19,15 +19,13 @@ export const apiOrigin = (import.meta.env.VITE_API_ORIGIN as string | undefined)
 
 // Bearer token fallback for the cross-site session cookie: real browsers (Safari ITP, and
 // increasingly Chrome/Firefox) block or purge third-party cookies set by a different site than the
-// page, which the standalone API origin is. signin.js writes this key after login; it must match.
+// page, which the standalone API origin is. signin.js writes this key to sessionStorage.
 export const SESSION_TOKEN_STORAGE_KEY = 'fitness-cloud-session-token';
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const noopStorage: StorageLike = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
-// Lazy + try/catch: evaluated at createCloudClient()/fetchCloudSession() call time (including the
-// eager module-scope `cloudClient` singleton below), so a hostile or unavailable localStorage
-// (tests simulating storage failures, privacy modes that throw on access) can't break module load.
+// Lazy + try/catch keeps unavailable browser storage from breaking module load.
 function getDefaultStorage(): StorageLike {
-  try { return typeof window !== 'undefined' ? window.localStorage : noopStorage; }
+  try { return typeof window !== 'undefined' ? window.sessionStorage : noopStorage; }
   catch { return noopStorage; }
 }
 function readStoredToken(storage: StorageLike): string | null {
