@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { inflateSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import { newRoutine, type Cue, type Routine, type Track } from '../shared/routine';
 import { assertPdfCharacters, buildPdfPacket, buildPdfTables, buildWorkbookSheets, columnValue,
   createExportSnapshot, createPdfBlob, defaultExportColumns, defaultPdfColumns, exportColumns, exportFilename, exportTime,
   pdfExportColumns, selectedExportColumns, worksheetFilterRange } from '../frontend/src/exports';
 import { t } from '../frontend/src/i18n';
+import { pdfText } from './pdf-text';
 
 function fixture(): Routine {
   const track: Track = { id: 'first-entry', title: 'Opening song', duration: 90.25, bpm: 120,
@@ -17,18 +18,15 @@ function fixture(): Routine {
 const allIds = () => exportColumns.map(column => column.id);
 const exportedAt = new Date('2026-09-13T12:34:56.000Z');
 
-function pdfText(bytes: Buffer): string {
-  const streams = [...bytes.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)].map(match => {
-    const raw = Buffer.from(match[1]!, 'latin1');
-    try { return inflateSync(raw).toString('latin1'); } catch { return raw.toString('latin1'); }
-  });
-  const mapping = new Map<string, string>();
-  for (const stream of streams.filter(stream => stream.includes('beginbfchar'))) {
-    for (const match of stream.matchAll(/<([a-f0-9]{4})>\s*<([a-f0-9]{4})>/gi)) mapping.set(match[1]!.toLowerCase(), String.fromCharCode(Number.parseInt(match[2]!, 16)));
-  }
-  return streams.filter(stream => stream.includes('BT')).map(stream => [...stream.matchAll(/<([a-f0-9]+)>\s*Tj/gi)]
-    .map(match => match[1]!.match(/.{4}/g)!.map(code => mapping.get(code.toLowerCase()) ?? '').join('')).join('\n')).join('\n');
-}
+it('extracts PDF streams whose compressed bytes end with a carriage return', () => {
+  const mapping = Buffer.from('beginbfchar\n<0001> <0041>\nendbfchar');
+  const content = deflateSync(Buffer.from('BT <0001> Tj ET\n%U'));
+  expect(content.at(-1)).toBe(13);
+  const stream = (body: Buffer) => Buffer.concat([
+    Buffer.from(`<< /Length ${body.length} >>\nstream\n`), body, Buffer.from('\nendstream\n'),
+  ]);
+  expect(pdfText(Buffer.concat([stream(mapping), stream(content)]))).toBe('A');
+});
 
 describe('export registry and snapshots', () => {
   it('keeps walk-in/walk-out separate from the numbered routine list, includes them only when requested, and never renumbers tracks', () => {

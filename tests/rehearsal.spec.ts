@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { inflateSync } from 'node:zlib';
+import { pdfText } from './pdf-text';
 import type { Routine } from '../shared/routine';
 import type { RoutineWorkingCopy } from '../frontend/src/offline';
 import type { ClassSetup, MusicPlaylist } from '../shared/class-plan';
@@ -10,21 +10,6 @@ import { gainToPosition, positionToGain } from '../frontend/src/ui';
 const { unzipSync } = createRequire(new URL('../frontend/package.json', import.meta.url))('fflate') as {
   unzipSync(bytes: Uint8Array): Record<string, Uint8Array>;
 };
-
-function pdfText(bytes: Buffer): string {
-  const streams = [...bytes.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)].map(match => {
-    const raw = Buffer.from(match[1]!, 'latin1');
-    try { return inflateSync(raw).toString('latin1'); } catch { return raw.toString('latin1'); }
-  });
-  const mapping = new Map<string, string>();
-  for (const stream of streams.filter(stream => stream.includes('beginbfchar'))) {
-    for (const match of stream.matchAll(/<([a-f0-9]{4})>\s*<([a-f0-9]{4})>/gi)) {
-      mapping.set(match[1]!.toLowerCase(), String.fromCharCode(Number.parseInt(match[2]!, 16)));
-    }
-  }
-  return streams.filter(stream => stream.includes('BT')).map(stream => [...stream.matchAll(/<([a-f0-9]+)>\s*Tj/gi)]
-    .map(match => match[1]!.match(/.{4}/g)!.map(code => mapping.get(code.toLowerCase()) ?? '').join('')).join('\n')).join('\n');
-}
 
 async function demo(page: Page) {
   await page.goto('/');
