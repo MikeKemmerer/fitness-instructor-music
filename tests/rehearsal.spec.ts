@@ -1069,7 +1069,7 @@ test('full class workflow uses saved references, silent practice and real audio 
   await gap.getByRole('combobox').first().selectOption('custom');
   await gap.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
   await gap.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
-  await gap.getByRole('spinbutton', { name: 'Crossfade (seconds)', exact: true }).fill('0');
+  await gap.getByRole('spinbutton', { name: 'Fade length or Sweet maximum (seconds)', exact: true }).fill('0');
   await gap.getByRole('button', { name: 'Apply', exact: true }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.draft-status')).not.toContainText('Unsaved');
@@ -1555,7 +1555,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   await expect(page.locator('.class-clock')).not.toHaveText(clock!);
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(sound.locator('option:checked')).toHaveText('UserFiller (1 s)');
-  await expect(page.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue('50');
+  await expect(page.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.5)));
   await page.getByRole('tab', { name: 'Teach', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(page.locator('.playing-title')).toHaveText('Synthetic drum practice');
