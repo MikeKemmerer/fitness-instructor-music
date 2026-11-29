@@ -91,11 +91,11 @@ describe('export registry and snapshots', () => {
       'routine.sequence',
       'routine.id', 'routine.name', 'routine.revision', 'routine.schemaVersion', 'routine.locked', 'routine.published',
       'track.index', 'track.id', 'track.title', 'track.artist', 'track.duration', 'track.durationTime', 'track.bpm', 'track.firstBeat', 'track.bodyArea', 'track.gain',
-      'track.after.mode', 'track.after.crossfade', 'track.after.filler',
+      'track.after.mode', 'track.after.crossfadeMode', 'track.after.crossfade', 'track.after.filler',
       'cue.id', 'cue.order', 'cue.anchor.kind', 'cue.anchor.value', 'cue.seconds', 'cue.time', 'cue.note', 'cue.beep', 'cue.flash', 'cue.crucial',
       'filler.mode', 'filler.seconds', 'filler.bpm', 'filler.sound', 'filler.gain',
       'filler.recording.id', 'filler.recording.name', 'filler.recording.duration', 'filler.recording.asset.id',
-      'filler.recording.asset.sha256', 'filler.recording.asset.bytes', 'filler.recording.asset.contentType', 'routine.crossfade',
+      'filler.recording.asset.sha256', 'filler.recording.asset.bytes', 'filler.recording.asset.contentType', 'routine.crossfade', 'routine.crossfadeMode',
       'routine.beepEvery', 'routine.beepRemaining', 'routine.beepOnceRemaining', 'routine.beepVolume', 'row.status',
     ]);
     expect(new Set(allIds()).size).toBe(exportColumns.length);

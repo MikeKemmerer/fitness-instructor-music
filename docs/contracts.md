@@ -20,6 +20,16 @@ is within 1 s of Plex's. Reusing library audio copies a cached profile to the ne
 `Routine.skipFade?: number` (0-12 s) is the fade for manual Next in the routine phase. When missing it is the
 previous behavior (transition crossfade) in fixed mode and `DEFAULT_SWEET_SKIP_FADE` (2 s) in sweet mode.
 
+`Track.after.crossfadeMode?: 'inherit' | 'fixed' | 'sweet'` overrides the outgoing transition style without
+changing filler selection. Missing style inherits the Routine setting, except an existing explicit
+`Track.after.crossfade` with no style remains a fixed-length transition for compatibility. Sweet overrides
+apply only to direct song-to-song transitions; transitions through filler remain timed fades. The Routines
+planner shows the set duration with fades and without fades. Sweet timing uses the same cached fade profiles
+and transition planner as playback; before profiles are available, it labels the timed-overlap estimate.
+Walk-in and pre/post phases require instructor advancement, so the whole-class total is open-ended when any
+is configured. An active Hold gap also makes the routine duration open-ended. A finite whole-class estimate
+includes walk-out tracks and their phase crossfades.
+
 ## Plex Music Source
 
 Plex is a browser-direct import source (no API or server changes). `frontend/src/plex-client.ts`

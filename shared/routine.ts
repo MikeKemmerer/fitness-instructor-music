@@ -3,6 +3,8 @@ export type Role = 'owner' | 'editor' | 'player';
 // Routines saved before beepVolume existed play at this gain.
 export const DEFAULT_BEEP_VOLUME = 0.8;
 export const DEFAULT_SWEET_SKIP_FADE = 2;
+export const DEFAULT_SWEET_MAX_FADE = 8;
+export type FadeStyle = 'fixed' | 'sweet';
 
 export type CueAnchor =
   | { kind: 'timestamp'; seconds: number }
@@ -79,7 +81,7 @@ export interface Routine {
   filler: Filler;
   crossfade: number;
   /** 'sweet' picks each song-to-song fade from the songs' own loudness, up to `crossfade` seconds. */
-  crossfadeMode?: 'fixed' | 'sweet';
+  crossfadeMode?: FadeStyle;
   /** Fade used when the instructor skips to the next song; defaults to the crossfade (fixed) or 2 s (sweet). */
   skipFade?: number;
   beepEvery: number;
@@ -99,7 +101,13 @@ export function allRoutineFillers(routine: Routine): Filler[] {
     ...[routine.sequence?.before, routine.sequence?.after].filter((filler): filler is Filler => filler !== undefined)];
 }
 
-export type TrackTransition = { mode: 'none' } | { mode: 'custom'; filler: Filler; crossfade?: number };
+export type TrackTransition = ({ mode: 'none' | 'inherit' } | { mode: 'custom'; filler: Filler; crossfade?: number })
+  & { crossfadeMode?: FadeStyle | 'inherit' };
+
+export function trackFadeChoice(after?: TrackTransition): FadeStyle | 'inherit' {
+  // An authored seconds override pre-dating styles always meant a fixed fade.
+  return after?.crossfadeMode ?? (after?.mode === 'custom' && after.crossfade !== undefined ? 'fixed' : 'inherit');
+}
 
 export function transitionAfter(routine: Routine, index: number): { filler: Filler; crossfade: number } {
   const after = routine.tracks[index]?.after;
@@ -154,7 +162,9 @@ export function validateRoutine(routine: Routine): string[] {
     if (track.gain !== undefined && (!nonnegative(track.gain) || track.gain > 1.5)) errors.push('Invalid track gain');
     if (track.after !== undefined) {
       const after = track.after;
-      if (!after || typeof after !== 'object' || !['none', 'custom'].includes(after.mode)) errors.push('Invalid transition');
+      if (!after || typeof after !== 'object' || !['none', 'inherit', 'custom'].includes(after.mode)
+        || after.mode === 'inherit' && (after.crossfadeMode === undefined || after.crossfadeMode === 'inherit')
+        || after.crossfadeMode !== undefined && !['inherit', 'fixed', 'sweet'].includes(after.crossfadeMode)) errors.push('Invalid transition');
       else if (after.mode === 'custom') {
         if (!after.filler || typeof after.filler !== 'object') errors.push('Invalid transition');
         else if (validateRoutine({ ...routine, sequence: undefined, tracks: [], filler: after.filler, crossfade: after.crossfade ?? routine.crossfade }).length) errors.push('Invalid transition');
@@ -247,7 +257,7 @@ export function newRoutine(): Routine {
   return {
     schemaVersion: 2, id: crypto.randomUUID(), name: 'My barre class', revision: 1,
     locked: false, published: false, tracks: [],
-    filler: { mode: 'timed', seconds: 15, bpm: 100, sound: 'soft' },
-    crossfade: 2, beepEvery: 0, beepRemaining: 10, beepOnceRemaining: 0, beepVolume: DEFAULT_BEEP_VOLUME,
+    filler: { mode: 'none', seconds: 15, bpm: 100, sound: 'soft' },
+    crossfade: DEFAULT_SWEET_MAX_FADE, crossfadeMode: 'sweet', beepEvery: 0, beepRemaining: 0, beepOnceRemaining: 0, beepVolume: DEFAULT_BEEP_VOLUME,
   };
 }

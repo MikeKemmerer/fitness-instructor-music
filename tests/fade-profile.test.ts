@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeFadeProfile, plexFadeProfile, sweetTransition, validFadeProfile, type FadeProfile } from '../frontend/src/fade-profile';
+import { routineTiming } from '../frontend/src/routine-timing';
+import { newRoutine } from '../shared/routine';
 
 const rate = 8000;
 function song(seconds: number, level: (time: number) => number): Float32Array[] {
@@ -34,6 +36,33 @@ describe('fade profile analysis', () => {
 });
 
 describe('sweet transitions', () => {
+  it('budgets timed filler on both edges, Sweet lead and trim, walk-out overlap and open holds', () => {
+    const routine = newRoutine();
+    routine.crossfade = 6;
+    routine.tracks = ['a', 'b', 'c'].map(id => ({ id, title: id, duration: 60, cues: [], firstBeat: 0, bodyArea: '' }));
+    routine.tracks[0].after = { mode: 'custom', filler: { ...routine.filler, mode: 'timed', seconds: 2 } };
+    routine.sequence = { walkOut: { name: 'Exit', tracks: [{ ...routine.tracks[0], after: undefined, id: 'exit' }] }, crossfade: 3 };
+    const levels = profile([...Array(10).fill(-60), 0], [...Array(20).fill(-30), ...Array(10).fill(-10), 0]);
+    expect(routineTiming(routine, () => levels)).toMatchObject({ raw: 182, withFades: 176, estimated: false, classRaw: 242, classWithFades: 233 });
+    expect(routineTiming(routine, () => undefined)).toMatchObject({ raw: 182, withFades: 174, estimated: true });
+    routine.tracks[1].after = { mode: 'inherit', crossfadeMode: 'fixed' };
+    expect(routineTiming(routine, () => levels)).toMatchObject({ withFades: 174, estimated: false });
+    delete routine.crossfadeMode;
+    routine.tracks[1].after = { mode: 'none', crossfadeMode: 'sweet' };
+    expect(routineTiming(routine, () => levels)).toMatchObject({ withFades: 176, estimated: false });
+    routine.tracks[0].after.filler.mode = 'hold';
+    expect(routineTiming(routine, () => levels)).toMatchObject({ raw: Infinity, withFades: Infinity, classWithFades: Infinity });
+  });
+
+  it('marks instructor-advanced before and after phases open-ended even when their filler is timed', () => {
+    const routine = newRoutine();
+    routine.tracks = [{ id: 'song', title: 'Song', duration: 60, cues: [], firstBeat: 0, bodyArea: '' }];
+    routine.sequence = { before: { ...routine.filler, mode: 'timed', seconds: 20 }, crossfade: 2 };
+    expect(routineTiming(routine, () => undefined).classWithFades).toBe(Infinity);
+    routine.sequence = { after: { ...routine.filler, mode: 'timed', seconds: 20 }, crossfade: 2 };
+    expect(routineTiming(routine, () => undefined).classWithFades).toBe(Infinity);
+  });
+
   const loudStart = profile([0, ...Array(100).fill(0)], [0]);
 
   it('converts Plex loudness ramps into the same profile shape', () => {

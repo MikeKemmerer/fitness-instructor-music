@@ -111,14 +111,16 @@ function parseTransition(value: unknown): TrackTransition {
   if (typeof value !== 'object' || value === null) invalid();
   const descriptor = Object.getOwnPropertyDescriptor(value, 'mode');
   if (!descriptor || !('value' in descriptor)) invalid();
-  const mode = choice(descriptor.value, ['none', 'custom'] as const);
-  if (mode === 'none') {
-    strictRecord(value, ['mode']);
-    return { mode };
-  }
+  const mode = choice(descriptor.value, ['inherit', 'none', 'custom'] as const);
+  const keys = ['mode'];
+  const hasStyle = Object.hasOwn(value, 'crossfadeMode');
+  if (hasStyle) keys.push('crossfadeMode');
   const hasCrossfade = Object.prototype.hasOwnProperty.call(value, 'crossfade');
-  const fields = strictRecord(value, hasCrossfade ? ['mode', 'filler', 'crossfade'] : ['mode', 'filler']);
-  return { mode, filler: parseFiller(fields.filler),
+  if (mode === 'custom') { keys.push('filler'); if (hasCrossfade) keys.push('crossfade'); }
+  const fields = strictRecord(value, keys);
+  const style = hasStyle ? { crossfadeMode: choice(fields.crossfadeMode, ['fixed', 'sweet', 'inherit'] as const) } : {};
+  if (mode !== 'custom') return { mode, ...style };
+  return { mode, ...style, filler: parseFiller(fields.filler),
     ...(hasCrossfade ? { crossfade: number(fields.crossfade) } : {}) };
 }
 

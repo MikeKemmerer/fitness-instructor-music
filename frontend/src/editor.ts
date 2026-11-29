@@ -1,5 +1,7 @@
 import { ArrowDown, ArrowUp, Check, GripVertical, Pause, Pencil, Play, Plus, ScanLine, Square, Trash2, ChevronsRight, Minus, Hand } from 'lucide';
-import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_SKIP_FADE, reorderTrack, transitionAfter, validateRoutine, type Cue, type Filler, type FillerRecording, type Routine, type Track } from '../../shared/routine';
+import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_MAX_FADE, DEFAULT_SWEET_SKIP_FADE, reorderTrack, trackFadeChoice, transitionAfter, validateRoutine, type Cue, type Filler, type FillerRecording, type Routine, type Track } from '../../shared/routine';
+import { routineTiming, usesSweetBoundary, type ProfileLookup } from './routine-timing';
+import type { FadeProfile } from './fade-profile';
 import type { AudioPreview, BpmEstimate, LoudnessEstimate, PreviewState } from '../../shared/preview-contract';
 import { formatCueTime, parseCueTime } from './cue-time';
 import { formatNumber, formatTime, t } from './i18n';
@@ -20,12 +22,16 @@ interface EditorContext {
   beforeTracks?: HTMLElement;
   afterTracks?: HTMLElement;
   trackActions?: HTMLElement;
+  cachedProfile?(id: string): Promise<FadeProfile | undefined>;
+  preparedProfile?: ProfileLookup;
+  incompleteSequence?(): boolean;
 }
 
 export interface EditorSession {
   syncAvailability(): void;
   cancelJobs(): void;
   refreshFillers(): void;
+  refreshTiming(): void;
   dispose(): void;
 }
 
@@ -114,6 +120,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     refreshers.push(control.sync); return control;
   };
   const nameFields = content(t('routineName'));
+  nameFields.id = 'routine-name-fields';
+  nameFields.tabIndex = -1;
   const nameInput = textInput(routine.name, 160, value => mutate(() => { routine.name = value; }));
   const nameField = element('div', 'routine-name-field');
   nameField.append(field(t('routineName'), nameInput),
@@ -121,10 +129,59 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   nameFields.append(nameField);
   form.append(nameFields);
   const tracks = element('section', 'editor-section');
+  tracks.id = 'routine-track-section';
+  tracks.tabIndex = -1;
+  const durationSummary = element('div', 'routine-duration');
+  durationSummary.setAttribute('role', 'status');
+  durationSummary.setAttribute('aria-live', 'polite');
+  durationSummary.setAttribute('aria-atomic', 'true');
+  const setTime = element('p');
+  const classTime = element('p');
+  const timingHint = element('p', 'muted');
+  durationSummary.append(setTime, classTime, timingHint);
+  const cached = new Map<string, FadeProfile>();
+  const checked = new Set<string>();
+  let reading = false;
+  const profile: ProfileLookup = id => context.preparedProfile?.(id) ?? cached.get(id);
+  const displayTiming = () => {
+    const { raw, withFades, estimated, classRaw, classWithFades } = routineTiming(routine, profile);
+    const time = (seconds: number) => seconds === Infinity ? t('timingOpen') : Number.isFinite(seconds)
+      ? formatTime(Math.round(seconds)) : t('timingUnavailable');
+    const text = (node: HTMLElement, value: string) => { if (node.textContent !== value) node.textContent = value; };
+    const summary = (label: string, faded: number, plain: number) => t('timingComparison', { label,
+      faded: estimated && Number.isFinite(faded) ? t('estimatedTime', { time: time(faded) }) : time(faded), plain: time(plain) });
+    text(setTime, summary(t('routineDuration'), withFades, raw));
+    const sequence = routine.sequence;
+    const incomplete = context.incompleteSequence?.();
+    classTime.hidden = !incomplete && !(sequence?.walkIn || sequence?.before || sequence?.after || sequence?.walkOut);
+    if (!classTime.hidden) text(classTime, incomplete ? t('timingIncomplete') : classWithFades === Infinity
+      ? t('timingClassOpen') : summary(t('classDuration'), classWithFades, classRaw));
+    timingHint.hidden = !estimated || !Number.isFinite(withFades);
+    if (!timingHint.hidden) text(timingHint, t('timingEstimateHint'));
+  };
+  const refreshTiming = () => {
+    displayTiming();
+    if (reading || !context.cachedProfile) return;
+    const ids = routine.tracks.filter((track, i) => !checked.has(track.id) && !profile(track.id) &&
+      (usesSweetBoundary(routine, i) || i > 0 && usesSweetBoundary(routine, i - 1))).map(track => track.id);
+    if (!ids.length) return;
+    reading = true;
+    void (async () => {
+      for (const id of ids) {
+        checked.add(id);
+        const value = await context.cachedProfile!(id).catch(() => undefined);
+        if (disposed) return;
+        if (value) cached.set(id, value);
+      }
+      reading = false;
+      refreshTiming();
+    })();
+  };
   const trackHeading = element('div', 'track-section-heading');
   trackHeading.append(element('h2', '', t('playlist')));
   if (context.trackActions) trackHeading.append(context.trackActions);
-  tracks.append(trackHeading);
+  tracks.append(trackHeading, durationSummary);
+  refreshTiming();
   if (!routine.tracks.length) tracks.append(element('p', 'muted', t('emptyTracks')));
   const trackList = element('div', 'track-list');
   tracks.append(trackList);
@@ -325,33 +382,54 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       const original = JSON.stringify(track.after);
       const dialog = element('dialog', 'library-dialog');
       dialog.setAttribute('aria-label', t('afterTrack', { name: track.title }));
-      let rule = structuredClone(track.after);
+      let mode = track.after?.mode ?? 'inherit';
+      let style = trackFadeChoice(track.after);
       const customFiller = structuredClone(track.after?.mode === 'custom' ? track.after.filler : routine.filler);
       let fade = track.after?.mode === 'custom' ? track.after.crossfade ?? routine.crossfade : routine.crossfade;
       const currentDialog = () => trackEditable() && JSON.stringify(track.after) === original;
       const controls = element('div');
       const syncRule = () => {
         controls.replaceChildren();
-        if (rule?.mode === 'custom') controls.append(fillerControls(customFiller, context.fillerRecordings ?? (() => []), () => {}, currentDialog),
-          field(t('crossfade'), numberInput(fade, 0, 12, value => { if (currentDialog()) fade = value; })));
+        if (mode === 'custom') controls.append(fillerControls(customFiller, context.fillerRecordings ?? (() => []), () => {}, currentDialog),
+          field(t('gapFadeSeconds'), numberInput(fade, 0, 12, value => { if (currentDialog()) fade = value; })));
       };
-      const choice = selectInput('mode' in (rule ?? {}) ? rule!.mode : 'inherit',
+      const choice = selectInput(mode,
         (['inherit', 'none', 'custom'] as const).map(value => ({ value, label: t(value) })), value => {
           if (!currentDialog()) return;
-          rule = value === 'inherit' ? undefined : value === 'none' ? { mode: 'none' } : { mode: 'custom', filler: customFiller };
+          mode = value;
           syncRule();
         });
       const close = () => { dialog.close(); dialog.remove(); afterButton.focus({ preventScroll: true }); };
       dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
-      dialog.append(element('h2', '', t('afterTrack', { name: track.title })), field(t('exportAfter'), choice), controls);
+      const styleField = element('fieldset', 'fade-style-options');
+      styleField.append(element('legend', 'field-label', t('outgoingFadeStyle')));
+      for (const [value, labelText] of [['inherit', t('useRoutineStyle')], ['fixed', t('crossfadeFixed')],
+        ['sweet', t('crossfadeSweet')]] as const) {
+        const label = element('label', 'switch-label');
+        const input = element('input');
+        input.type = 'radio';
+        input.name = `fade-style-${track.id}`;
+        input.value = value;
+        input.checked = value === style;
+        input.addEventListener('change', () => { if (input.checked && currentDialog()) style = value; });
+        label.append(input, element('span', '', labelText));
+        styleField.append(label);
+      }
+      const styleHint = element('p', 'muted', t('gapFadeHint'));
+      styleHint.id = `fade-hint-${track.id}`; styleField.setAttribute('aria-describedby', styleHint.id);
+      dialog.append(element('h2', '', t('afterTrack', { name: track.title })), field(t('exportAfter'), choice), controls, styleField, styleHint);
       if (index === routine.tracks.length - 1) dialog.append(element('p', 'muted', t('dormantGap')));
       const actions = element('div', 'action-row');
       actions.append(iconButton(t('cancel'), Square, close, true), iconButton(t('apply'), Check, () => {
-        if (!currentDialog() || !Number.isFinite(fade) || fade < 0 || fade > 12) return;
-        if (rule?.mode === 'custom' && validateRoutine({ ...routine, tracks: [], filler: customFiller, crossfade: fade }).length) {
+        if (!currentDialog()) return;
+        if (mode === 'custom' && validateRoutine({ ...routine, tracks: [], filler: customFiller, crossfade: fade }).length) {
           const invalid = controls.querySelector<HTMLInputElement>(':invalid'); invalid?.reportValidity(); return;
         }
-        mutate(() => { if (!rule) delete track.after; else track.after = rule.mode === 'none' ? rule : { mode: 'custom', filler: customFiller, crossfade: fade }; });
+        mutate(() => {
+          if (mode === 'inherit' && style === 'inherit') delete track.after;
+          else if (mode === 'custom') track.after = { mode, filler: customFiller, crossfade: fade, crossfadeMode: style };
+          else track.after = style === 'inherit' ? { mode } : { mode, crossfadeMode: style };
+        });
         syncAfterStatus();
         close();
       }, true));
@@ -359,7 +437,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       cancelers.push(() => { if (dialog.isConnected) { dialog.close(); dialog.remove(); } });
     });
     afterButton.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); });
-    afterButton.append(element('span', '', t('filler')));
+    afterButton.append(element('span', '', t('fillerAndFade')));
     afterButton.classList.toggle('icon-button', false);
     afterButton.classList.add('after-track-button');
     const syncAfterStatus = () => {
@@ -373,15 +451,16 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       afterButton.disabled = !trackEditable();
       if (afterStatus.hidden) { afterButton.removeAttribute('aria-describedby'); return; }
       afterButton.setAttribute('aria-describedby', afterStatus.id);
-      const label = t(active ? 'customGapActive' : custom && position === routine.tracks.length - 1 ? 'customGapInactive' : 'customGapDisabled', { name: track.title });
+      const label = t(track.after?.mode === 'inherit' ? 'gapInherited' : active ? 'customGapActive' : custom && position === routine.tracks.length - 1 ? 'customGapInactive' : 'customGapDisabled', { name: track.title });
       if (afterLabel.textContent !== label) afterLabel.textContent = label;
-      afterDescription.hidden = !active;
-      if (active) {
-        const description = t('customGapDetails', {
+      const style = track.after?.crossfadeMode;
+      afterDescription.hidden = !active && (!style || style === 'inherit');
+      if (!afterDescription.hidden) {
+        const description = [active ? t('customGapDetails', {
           sound: filler.sound === 'recording' ? filler.recording?.name ?? t('customFillers') : t(filler.sound),
           mode: filler.mode === 'hold' ? t('openHold') : t('exportSeconds', { seconds: formatNumber(filler.seconds) }),
           gain: formatNumber((filler.gain ?? 1) * 100), fade: formatNumber(crossfade),
-        });
+        }) : '', style && style !== 'inherit' ? t(style === 'sweet' ? 'crossfadeSweet' : 'crossfadeFixed') : ''].filter(Boolean).join(' / ');
         if (afterDescription.textContent !== description) afterDescription.textContent = description;
       }
     };
@@ -762,6 +841,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     trackList.append(details, afterStatus);
   });
   const transitions = element('section', 'editor-section');
+  transitions.id = 'routine-transition-section';
+  transitions.tabIndex = -1;
   transitions.append(element('h2', '', t('transitions')));
   const transitionFields = content(t('transitions'));
   const stopFiller = () => {
@@ -834,7 +915,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     if (value === 'sweet') {
       routine.crossfadeMode = 'sweet';
       // Sweet fades need room to adapt; a short manual fade would cap every transition.
-      if (routine.crossfade < 4) { routine.crossfade = 8; fadeSeconds.value = '8'; }
+      if (routine.crossfade < 4) { routine.crossfade = DEFAULT_SWEET_MAX_FADE; fadeSeconds.value = String(routine.crossfade); }
     } else delete routine.crossfadeMode;
     syncSkipDefault();
     const label = fadeField.querySelector('.field-label');
@@ -873,6 +954,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   });
   transitions.append(transitionFields, fillerPreview);
   const beeps = element('section', 'editor-section');
+  beeps.id = 'routine-alert-section';
+  beeps.tabIndex = -1;
   beeps.append(element('h2', '', t('alerts')));
   const beepFields = element('div', 'field-grid');
   beepFields.append(
@@ -906,6 +989,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     syncAvailability: () => sync(preview.getState()),
     cancelJobs,
     refreshFillers,
+    refreshTiming,
     dispose: () => { disposed = true; cancelJobs(); for (const display of errorDisplays.values()) display.dispose(); unsubscribe(); },
   };
 }

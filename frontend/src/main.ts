@@ -14,7 +14,7 @@ import { createPlayer } from './player';
 import { createAudioPreview } from './audio-preview';
 import { detectTrackBpm } from './bpm';
 import { analyzeTrackLoudness } from './loudness';
-import { cacheCloudRoutine, createDemoRoutine, deleteRoutine, getCachedClassSetup, getPreparedClass, getCloudRoutine, getFillerRecordingBlob, getReadiness, getRoutine, listRoutines, publishRoutine, saveRoutine, saveTrackFadeProfile, setActiveRoutine, storeTrack, getTrackBlob } from './offline';
+import { cacheCloudRoutine, createDemoRoutine, deleteRoutine, getCachedClassSetup, getPreparedClass, getCloudRoutine, getFillerRecordingBlob, getReadiness, getRoutine, listRoutines, publishRoutine, saveRoutine, saveTrackFadeProfile, setActiveRoutine, storeTrack, getTrackBlob, getTrackFadeProfile } from './offline';
 import { getFillerBuffer } from './filler-audio';
 import type { CloudRoutine, CloudRoutineSummary } from '../../shared/cloud-contract';
 import { captureCloudIdentity, getCloudContext, getCloudRole, refreshCloudSession, subscribeCloudSession, CloudRequestError } from './cloud-client';
@@ -159,11 +159,55 @@ function signInToCloud(): void {
   if (!['signin-required', 'forbidden'].includes(getCloudContext().access)) return;
   confirmCloudNavigation(() => confirm(t('cloudConfirmSignin')), () => disposeApp(), () => window.location.assign('/signin.html'));
 }
+
+function syncRoutineWorkflow(): void {
+  if (dirty && !workflowWasDirty && routineOpen && canEdit()) routineWorkflow.open = true;
+  workflowWasDirty = dirty;
+  const cueCount = draft.tracks.reduce((total, track) => total + track.cues.length, 0);
+  const saved = persistedRevision !== null && !dirty;
+  const prepared = !!loaded && preparedClassKey === classKey()
+    && contentFingerprint(loaded) === contentFingerprint(draft);
+  const complete = Number(draft.tracks.length > 0) + Number(saved) + Number(prepared);
+  workflowProgress.value = complete;
+  workflowProgress.setAttribute('aria-valuetext', t('workflowProgress', { complete, total: 3 }));
+  workflowProgressText.textContent = t('workflowProgress', { complete, total: 3 });
+  workflowMusic.status.textContent = draft.tracks.length ? trackCount(draft.tracks.length) : t('workflowMusicMissing');
+  workflowMusic.button.disabled = routineWorkflowBusy() || draft.locked || !canEdit();
+  workflowCues.status.textContent = t('workflowCueCount', { count: cueCount });
+  workflowCues.button.disabled = routineWorkflowBusy() || !draft.tracks.length || draft.locked || !canEdit();
+  workflowTransitions.status.textContent = t('workflowTransitionSummary', {
+    fade: t(draft.crossfadeMode === 'sweet' ? 'crossfadeSweet' : 'crossfadeFixed'),
+    filler: t(draft.filler.mode),
+  });
+  workflowTransitions.button.disabled = routineWorkflowBusy() || draft.locked || !canEdit();
+  workflowSave.status.textContent = t(saved ? 'saved' : 'unsaved');
+  workflowSave.button.disabled = save.disabled;
+  workflowPrepare.status.textContent = t(prepared ? 'prepared' : 'notPrepared');
+  workflowPrepare.button.disabled = prepare.disabled;
+  for (const step of [workflowMusic, workflowCues, workflowTransitions, workflowSave]) step.row.hidden = !canEdit();
+  workflowDefaultNote.hidden = persistedRevision !== null || draft.name !== t('newName');
+  routineWorkflow.hidden = !routineOpen;
+}
 function signOutOfCloud(): void {
   confirmCloudNavigation(() => confirm(t('cloudConfirmSignout')), () => {
     localStorage.removeItem(hostedCloudSelectionKey);
     disposeApp();
   }, () => window.location.assign('/signout.html'));
+}
+
+function validationTarget(error: string): { id: string; label: MessageKey } {
+  const value = error.toLowerCase();
+  if (value.includes('beep')) return { id: 'routine-alert-section', label: 'reviewAlerts' };
+  if (value.includes('sequence') || value.includes('phase') || value.includes('class') || value.includes('announcement')) {
+    return { id: 'routine-class-sequence', label: 'reviewClassSequence' };
+  }
+  if (value.includes('filler') || value.includes('crossfade') || value.includes('skip fade')) {
+    return { id: 'routine-transition-section', label: 'reviewTransitions' };
+  }
+  if (value.includes('routine name') || value.includes('schema') || value.includes('revision') || value.includes('routine state')) {
+    return { id: 'routine-name-fields', label: 'reviewRoutineName' };
+  }
+  return { id: 'routine-track-section', label: 'reviewTracks' };
 }
 function syncAccountMenu(): void {
   if (!hostedPilot) return;
@@ -913,9 +957,12 @@ function startNewDraft(): void {
   if (dirty && !confirm(t('confirmSwitch', { name: draft.name }))) return;
   stopEditorAudio(); clearCloudSelection(); draft = newRoutine(); draft.name = t('newName'); draft.filler.sound = 'lofi';
   routineOpen = true; chooserOpen = false; selectedClass = null;
+  workflowWasDirty = false;
+  routineWorkflow.open = true;
   persistedRevision = null; dirty = true; draftGeneration++; selectedCueId = ''; cueEditing = false; refreshDraft(true);
 }
 const save = iconButton(t('save'), Save, () => {
+  if (validationErrors.length) { validation.focus(); return; }
   void runEditor(() => saveWorkingRoutine());
 });
 const saveLabel = element('span', '', t('save'));
@@ -1064,11 +1111,62 @@ const plexPlaylistRoutine = () => {
 const newFromPlex = iconButton(t('plexFromPlaylist'), ListMusic, plexPlaylistRoutine, true);
 newDraft.after(newFromPlex);
 const validation = element('div', 'validation');
+validation.id = 'routine-validation';
+validation.tabIndex = -1;
 let validationSignature = '';
 const validationTitle = element('h2');
 const validationDisplay = transientText(validationTitle, visible => { validation.hidden = !visible; });
 validation.setAttribute('aria-live', 'polite');
 const editor = element('div');
+const routineWorkflow = element('details', 'routine-workflow');
+let workflowWasDirty = false;
+const workflowSummary = element('summary');
+const workflowSummaryText = element('span', '', t('routineSetup'));
+const workflowProgressText = element('span', 'muted');
+workflowSummary.append(workflowSummaryText, workflowProgressText);
+const workflowIntro = element('p', 'muted', t('routineSetupIntro'));
+const workflowDefaultNote = element('p', 'muted routine-default-note', t('routineDefaultsNote'));
+const workflowProgress = element('progress');
+workflowProgress.max = 3;
+workflowProgress.setAttribute('aria-label', t('routineSetup'));
+const workflowSteps = element('ol', 'routine-workflow-steps');
+const workflowStep = (label: string, action: string, callback: () => void) => {
+  const row = element('li', 'routine-workflow-step');
+  const copy = element('div', 'routine-workflow-copy');
+  const title = element('strong', '', label);
+  const status = element('span', 'muted');
+  const button = element('button', 'button', action);
+  button.type = 'button';
+  button.addEventListener('click', callback);
+  button.classList.add('routine-workflow-action');
+  copy.append(title, status);
+  row.append(copy, button);
+  workflowSteps.append(row);
+  return { row, title, status, button };
+};
+const workflowMusic = workflowStep(t('workflowMusic'), t('workflowAddMusic'), () => {
+  if (routineWorkflowBusy()) return;
+  addTrackMenu.element.open = true;
+  const firstAction = addTrackMenu.commands.querySelector<HTMLButtonElement>('button:not(:disabled)');
+  (firstAction ?? addTrackMenu.trigger).focus({ preventScroll: true });
+});
+const workflowCues = workflowStep(t('workflowCues'), t('workflowAddCues'), () => {
+  if (routineWorkflowBusy()) return;
+  const firstTrack = editor.querySelector<HTMLDetailsElement>('.track-editor');
+  if (!firstTrack) return;
+  firstTrack.open = true;
+  firstTrack.querySelector<HTMLButtonElement>('.cue-editor > .button')?.focus({ preventScroll: true });
+});
+const workflowTransitions = workflowStep(t('workflowTransitions'), t('workflowReviewTransitions'), () => {
+  editor.querySelector<HTMLElement>('#routine-transition-section')?.focus({ preventScroll: true });
+});
+const workflowSave = workflowStep(t('workflowSave'), t('save'), () => save.click());
+const workflowPrepare = workflowStep(t('workflowPrepare'), t('prepareForClass'), () => selectTab('teach'));
+workflowPrepare.button.classList.add('primary');
+routineWorkflow.append(workflowSummary, workflowIntro, workflowDefaultNote, workflowProgress, workflowSteps);
+function routineWorkflowBusy(): boolean {
+  return editorBusy || transportOperation.pending || !!composition?.working() || !!composition?.pending() || appDisposed;
+}
 const draftIdentity = element('p', 'draft-identity');
 draftIdentity.setAttribute('role', 'status');
 const exportPanel = createExportPanel(() => ({ routine: draft, unsaved: dirty || persistedRevision === null,
@@ -1372,7 +1470,7 @@ libraryToolbar.append(locationMenu, statusMenu, field(t('favoritesOnly'), favori
 cloudRefresh.hidden = !hostedPilot;
 routineLibrary.append(searchRoutines, libraryToolbar, cloudPanel, routineRows);
 editorTitle.append(draftIdentity);
-panels.edit.append(editorHeading, routineLibrary, editorActions, validation, editor);
+panels.edit.append(editorHeading, routineLibrary, editorActions, validation, routineWorkflow, editor);
 editorHeadingActions.append(exportPanel.element);
 const openDifferent = iconButton(t('openDifferent'), ListMusic, () => {
   if (editorBusy || transportOperation.pending || chooserDialog.open) return;
@@ -1635,6 +1733,8 @@ composition = createClassComposition({
     refreshDraft(false);
   },
 });
+composition.controls.id = 'routine-class-sequence';
+composition.controls.tabIndex = -1;
 editorActions.after(composition.controls);
 const editorClassMusic = iconButton(t('classMusic'), ListMusic, openClassMusic, true);
 editorClassMusic.hidden = true;
@@ -1755,6 +1855,8 @@ function acceptSavedRoutine(saved: Routine): void {
   }
   draft = structuredClone(saved);
   routineOpen = true; chooserOpen = false;
+  workflowWasDirty = false;
+  routineWorkflow.open = false;
   draftGeneration++;
   persistedRevision = saved.revision;
   dirty = false;
@@ -2019,7 +2121,14 @@ function refreshDraft(structural: boolean, grouped = !structural): void {
   validation.replaceChildren();
   if (validationErrors.length) {
     const list = element('ul');
-    for (const error of new Set(validationErrors)) list.append(element('li', '', validationMessage(error)));
+    for (const error of new Set(validationErrors)) {
+      const item = element('li');
+      const target = validationTarget(error);
+      const link = element('a', '', t(target.label));
+      link.setAttribute('href', `#${target.id}`);
+      item.append(element('span', '', validationMessage(error)), link);
+      list.append(item);
+    }
     validation.append(validationTitle, list);
   }
   if (structural) {
@@ -2030,10 +2139,11 @@ function refreshDraft(structural: boolean, grouped = !structural): void {
       fillerRecordings: fillerLibrary.choices, previewFiller: fillerLibrary.audition,
       beforeTracks: composition?.beforeTracks, afterTracks: composition?.afterTracks,
       trackActions: addTrackMenu.element,
+      cachedProfile: getTrackFadeProfile, preparedProfile: player.preparedProfile, incompleteSequence: composition?.pending,
       isBusy: () => editorBusy || transportOperation.pending || shell.classList.contains('class-mode'), canEdit,
       isCurrent: () => !appDisposed && draft === editingDraft && activeTab === 'edit',
     });
-  }
+  } else editorSession?.refreshTiming?.();
   routineSelect.replaceChildren();
   if (cloudSelection || dirty || persistedRevision === null) {
     const unsaved = element('option', '', t('unsavedRoutine', { name: draft.name }));
@@ -2106,10 +2216,12 @@ function syncAvailability(): void {
     fieldset.disabled = busy || draft.locked || !canEdit();
   }
   editorSession?.syncAvailability();
-  save.disabled = busy || !canEdit() || draft.locked || validationErrors.length > 0 || cueTimeInvalid || !!composition?.pending() || !!composition?.working();
-  save.title = t('saveChanges');
+  save.disabled = busy || !canEdit() || draft.locked || cueTimeInvalid || !!composition?.pending() || !!composition?.working();
+  save.title = t(validationErrors.length ? 'reviewRoutineErrors' : 'saveChanges');
   saveLabel.textContent = save.title;
   save.setAttribute('aria-label', save.title);
+  if (validationErrors.length) save.setAttribute('aria-describedby', validation.id);
+  else save.removeAttribute('aria-describedby');
   const author = !hostedPilot || ['owner', 'editor'].includes(getCloudRole() ?? '');
   for (const button of [save, lock, duplicate]) button.hidden = !author || !routineOpen;
   localSelection.hidden = true;
@@ -2149,6 +2261,7 @@ function syncAvailability(): void {
   prepare.disabled ||= hostedPilot && getCloudRole() === 'player' && !(selectedClass?.setup.published ?? cloudSelection?.published);
   editorPrepare.disabled = prepare.disabled;
   prepare.hidden = editorPrepare.hidden = !routineOpen || !preparationFailed;
+  syncRoutineWorkflow();
   classMusic.disabled = editorClassMusic.disabled = busy;
   for (const button of routineRows.querySelectorAll<HTMLButtonElement>('button')) button.disabled = busy
     || (button.dataset.cloudRoutineDelete === 'true' && (getCloudContext().access !== 'online' || navigator.onLine === false));
@@ -2268,7 +2381,7 @@ function syncPracticeControls(): void {
   practiceTools.hidden = shell.classList.contains('class-mode') || !track || !canEdit();
   editCueToggle.disabled = !eligiblePracticeTrack() && !cueEditing; editCueToggle.setAttribute('aria-pressed', String(cueEditing));
   cuePanel.hidden = !cueEditing;
-  practiceSave.hidden = !cueEditing; practiceSave.disabled = save.disabled;
+  practiceSave.hidden = !cueEditing; practiceSave.disabled = save.disabled || validationErrors.length > 0;
   practiceSave.title = save.title; practiceSave.setAttribute('aria-label', save.title);
   const saveText = practiceSave.querySelector('span'); if (saveText) saveText.textContent = save.title;
   const cues = track ? sortedCues(track) : [];

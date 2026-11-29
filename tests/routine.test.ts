@@ -5,6 +5,15 @@ import { newMusicPlaylist, validateClassSetup, validateMusicPlaylist, type Class
 const track: Track = { id: 'track-1', title: 'Test', duration: 60, bpm: 120, firstBeat: 1, bodyArea: '', cues: [] };
 
 describe('cue timing contract', () => {
+  it('starts new routines with the quiet planning defaults', () => {
+    const routine = newRoutine();
+    expect(routine.filler.mode).toBe('none');
+    expect(routine.beepEvery).toBe(0);
+    expect(routine.beepRemaining).toBe(0);
+    expect(routine.beepOnceRemaining).toBe(0);
+    expect(routine.crossfadeMode).toBe('sweet');
+  });
+
   it('owns all phases in one routine and rejects duplicate entries or invalid phase content', () => {
     const routine = newRoutine();
     routine.tracks = [structuredClone(track)];

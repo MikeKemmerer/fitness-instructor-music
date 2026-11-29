@@ -1,4 +1,4 @@
-import { cueSeconds, transitionAfter, validateRoutine, type Cue, type Filler, type Routine, type Track } from '../../shared/routine';
+import { cueSeconds, trackFadeChoice, transitionAfter, validateRoutine, type Cue, type Filler, type Routine, type Track } from '../../shared/routine';
 import type { CellObject, Feature, Sheet } from 'write-excel-file/browser';
 import type { UserOptions } from 'jspdf-autotable';
 import { t, validationMessage, type MessageKey } from './i18n';
@@ -133,6 +133,7 @@ export const exportColumns: readonly ExportColumn[] = freezeTree([
   { id: 'track.bodyArea', label: 'bodyArea', group: 'exportTrackFields', type: 'string', width: 24, default: true, value: row => row.track.bodyArea },
   { id: 'track.gain', label: 'trackGain', group: 'exportTrackFields', type: 'number', width: 18, default: false, pdfHidden: true, value: row => row.track.gain ?? 1 },
   { id: 'track.after.mode', label: 'exportAfter', group: 'exportTrackFields', type: 'string', width: 20, default: false, value: row => row.track.after?.mode ?? 'inherit' },
+  { id: 'track.after.crossfadeMode', label: 'outgoingFadeStyle', group: 'exportTrackFields', type: 'string', width: 20, default: false, value: row => trackFadeChoice(row.track.after) },
   { id: 'track.after.crossfade', label: 'exportAfterFade', group: 'exportTrackFields', type: 'number', width: 20, default: false,
     value: row => row.track.after?.mode === 'custom' ? round2(row.track.after.crossfade) : undefined },
   { id: 'track.after.filler', label: 'exportAfterFiller', group: 'exportTrackFields', type: 'string', width: 60, default: false,
@@ -160,6 +161,7 @@ export const exportColumns: readonly ExportColumn[] = freezeTree([
   { id: 'filler.recording.asset.bytes', label: 'exportFillerBytes', group: 'exportFillerFields', type: 'number', width: 20, default: false, pdfHidden: true, value: row => row.routine.filler.recording?.asset.bytes },
   { id: 'filler.recording.asset.contentType', label: 'exportFillerType', group: 'exportFillerFields', type: 'string', width: 22, default: false, pdfHidden: true, value: row => row.routine.filler.recording?.asset.contentType },
   { id: 'routine.crossfade', label: 'crossfade', group: 'exportFillerFields', type: 'number', width: 18, default: false, value: row => round2(row.routine.crossfade) },
+  { id: 'routine.crossfadeMode', label: 'crossfadeMode', group: 'exportFillerFields', type: 'string', width: 20, default: false, value: row => row.routine.crossfadeMode ?? 'fixed' },
   { id: 'routine.beepEvery', label: 'beepEvery', group: 'exportBeepFields', type: 'number', width: 22, default: false, value: row => row.routine.beepEvery },
   { id: 'routine.beepRemaining', label: 'beepRemaining', group: 'exportBeepFields', type: 'number', width: 24, default: false, value: row => row.routine.beepRemaining },
   { id: 'routine.beepOnceRemaining', label: 'beepOnceRemaining', group: 'exportBeepFields', type: 'number', width: 24, default: false, value: row => row.routine.beepOnceRemaining },
@@ -191,6 +193,7 @@ function sequenceSummary(routine: Routine): string | undefined {
 }
 
 function routineColumnValue(routine: Routine, column: ExportColumn): ExportValue | undefined {
+  if (column.id === 'routine.crossfadeMode') return routine.crossfadeMode ?? 'fixed';
   if (column.id === 'routine.sequence') return sequenceSummary(routine);
   if (column.id === 'filler.sound') return fillerSoundName(routine);
   if (column.id === 'filler.gain') return routine.filler.gain ?? 1;

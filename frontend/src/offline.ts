@@ -245,7 +245,7 @@ export async function inspectLocalAudioReferences(asset: AudioAsset, recordingId
         'crossfade', 'crossfadeMode', 'skipFade', 'beepEvery', 'beepRemaining', 'beepOnceRemaining', 'beepVolume', 'sequence', 'savedAt']);
       for (const track of allRoutineTracks(routine)) {
         fields(track, ['id', 'title', 'artist', 'duration', 'bpm', 'firstBeat', 'cues', 'bodyArea', 'gain', 'after']);
-        if (track.after) fields(track.after, track.after.mode === 'none' ? ['mode'] : ['mode', 'filler', 'crossfade']);
+        if (track.after) fields(track.after, track.after.mode === 'custom' ? ['mode', 'crossfadeMode', 'filler', 'crossfade'] : ['mode', 'crossfadeMode']);
         for (const cue of track.cues) {
           fields(cue, ['id', 'anchor', 'note', 'beep', 'flash', 'crucial']);
           fields(cue.anchor, cue.anchor.kind === 'count' ? ['kind', 'count'] : ['kind', 'seconds']);
@@ -622,7 +622,7 @@ function checkedWorkingEnvelope(value: CloudRoutine): CloudRoutine {
   }
   for (const track of tracks) {
     fields(track, ['id', 'title', 'artist', 'duration', 'bpm', 'firstBeat', 'cues', 'bodyArea', 'gain', 'after']);
-    if (track.after) fields(track.after, track.after.mode === 'none' ? ['mode'] : ['mode', 'filler', 'crossfade']);
+    if (track.after) fields(track.after, track.after.mode === 'custom' ? ['mode', 'crossfadeMode', 'filler', 'crossfade'] : ['mode', 'crossfadeMode']);
     for (const cue of track.cues) {
       fields(cue, ['id', 'anchor', 'note', 'beep', 'flash', 'crucial']);
       fields(cue.anchor, cue.anchor.kind === 'count' ? ['kind', 'count'] : ['kind', 'seconds']);

@@ -47,7 +47,7 @@ describe('strict routine content boundary', () => {
     const filler = content().filler;
     const recording = { id: 'recording', name: 'Loop', duration: 10,
       asset: { id: 'asset', sha256: 'a'.repeat(64), bytes: 44, contentType: 'audio/wav' } };
-    const variants: unknown[] = [undefined, null, [], {}, 'none', { mode: 'inherit' }, { mode: 'none', filler },
+    const variants: unknown[] = [undefined, null, [], {}, 'none', { mode: 'inherit' }, { mode: 'inherit', crossfadeMode: 'random' }, { mode: 'none', filler },
       { mode: 'none', crossfade: 0 }, { mode: 'custom' }, { mode: 'custom', filler: null },
       { mode: 'custom', filler, extra: true }, { mode: 'custom', filler: { ...filler, unknown: true } },
       { mode: 'custom', filler: { ...filler, sound: 'recording', recording: { ...recording, duration: 361 } } },
@@ -57,6 +57,15 @@ describe('strict routine content boundary', () => {
       const raw = content();
       Object.assign(raw.tracks[0]!, { after });
       expect(() => parseRoutineContent(raw)).toThrowError(expect.objectContaining({ status: 400, code: 'invalid_input' }));
+    }
+  });
+
+  it('round-trips outgoing fade overrides independently of inherited, disabled and custom filler', () => {
+    const raw = content();
+    for (const after of [{ mode: 'inherit', crossfadeMode: 'fixed' }, { mode: 'none', crossfadeMode: 'sweet' },
+      { mode: 'custom', filler: raw.filler, crossfade: 3, crossfadeMode: 'inherit' }] as const) {
+      raw.tracks[0].after = after;
+      expect(parseRoutineContent(raw)).toEqual(raw);
     }
   });
 

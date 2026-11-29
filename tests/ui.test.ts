@@ -169,6 +169,7 @@ class TestElement extends EventTarget {
   checked = false;
   hidden = false;
   tabIndex = 0;
+  id = '';
   title = '';
   value = '';
   files: File[] = [];
@@ -1182,7 +1183,7 @@ describe('editor cue ordering', () => {
     expect(contentFingerprint(routine)).toBe(fingerprint);
     routine.beepOnceRemaining = 60;
     expect(contentFingerprint(routine)).not.toBe(fingerprint);
-    expect(routine.beepRemaining).toBe(10);
+    expect(routine.beepRemaining).toBe(0);
     expect(routine.beepEvery).toBe(0);
   });
 
@@ -1523,6 +1524,8 @@ describe('editor committed controls', () => {
   const setup = async (recordings: FillerRecording[] = []) => {
     stubDocument();
     const routine = newRoutine();
+    routine.beepRemaining = 10;
+    routine.filler.mode = 'timed';
     delete routine.beepOnceRemaining;
     delete routine.beepVolume;
     routine.tracks.push({ id: 'song', title: 'Song', duration: 30, bpm: 120, firstBeat: 0, bodyArea: '', cues: [
@@ -1583,6 +1586,33 @@ describe('editor committed controls', () => {
     expect(routine.filler.recording).toBeUndefined();
     expect(routine.filler.sound).toBe('drums');
     expect(input(t('fillerBpm')).disabled).toBe(false);
+    session.dispose();
+  });
+
+  it('shows routine duration and saves a per-track fade override independently of the routine style', async () => {
+    const { routine, track, host, session, button, changed } = await setup();
+    routine.tracks.push({ ...structuredClone(track), id: 'next-song', title: 'Next song' });
+    const duration = host.querySelectorAll('.routine-duration')[0]!;
+    expect(duration.getAttribute('role')).toBe('status');
+    expect(duration.getAttribute('aria-live')).toBe('polite');
+    expect(duration.querySelectorAll('p')[0]!.textContent).toContain(t('routineDuration'));
+    expect(host.querySelectorAll('fieldset').find(node => node.id === 'routine-name-fields')?.tabIndex).toBe(-1);
+    expect(host.querySelectorAll('section').some(node => node.id === 'routine-track-section')).toBe(true);
+    expect(host.querySelectorAll('section').some(node => node.id === 'routine-transition-section')).toBe(true);
+    expect(host.querySelectorAll('section').some(node => node.id === 'routine-alert-section')).toBe(true);
+    const opener = button(t('afterTrack', { name: track.title }));
+    opener.click();
+    const dialog = host.querySelectorAll('dialog')[0]!;
+    const fieldset = dialog.querySelectorAll('fieldset').find(node => node.classList.contains('fade-style-options'))!;
+    const radios = fieldset.querySelectorAll('input');
+    expect(radios).toHaveLength(3);
+    expect(radios[0]!.checked).toBe(true);
+    radios[1]!.checked = true;
+    radios[1]!.dispatchEvent(new Event('change'));
+    dialog.querySelectorAll('button').find(node => node.title === t('apply'))!.click();
+    expect(track.after).toEqual({ mode: 'inherit', crossfadeMode: 'fixed' });
+    expect(routine.crossfadeMode).toBe('sweet');
+    expect(changed).toHaveBeenCalledOnce();
     session.dispose();
   });
 
@@ -3175,6 +3205,7 @@ describe('UI persistence and transport wiring', () => {
     vi.stubGlobal('navigator', {});
     vi.stubGlobal('confirm', vi.fn(() => true));
     source = newRoutine(); source.name = 'Routine A'; source.revision = 4;
+    source.beepRemaining = 10;
     source.tracks.push({ id: 'track-a', title: 'Track A', duration: 30, bpm: 120,
       firstBeat: 0, bodyArea: '', cues: [] });
     records = new Map([[source.id, structuredClone(source)]]);
@@ -3247,6 +3278,47 @@ describe('UI persistence and transport wiring', () => {
     expect(mocks.player.play).not.toHaveBeenCalled();
     expect(button(t('newRoutine')).hidden).toBe(true);
     expect(button(t('retryPreparation')).hidden).toBe(true);
+  });
+
+  it('unified app: keeps saving and device preparation separate in the setup guide', async () => {
+    await open();
+    await vi.waitFor(() => expect(mocks.player.load).toHaveBeenCalledTimes(1));
+    const workflow = nodes.find(node => node.className === 'routine-workflow')!;
+    workflow.open = true;
+    expect(workflow.querySelectorAll('p')[0]?.textContent).toBe(t('routineSetupIntro'));
+    const status = (label: 'workflowSave' | 'workflowPrepare') => workflow.querySelectorAll('li')
+      .find(row => row.querySelectorAll('strong')[0]?.textContent === t(label))!
+      .querySelectorAll('span').at(-1)?.textContent;
+    expect(status('workflowSave')).toBe(t('saved'));
+    expect(status('workflowPrepare')).toBe(t('prepared'));
+
+    workflow.open = false;
+    editName('Edited, not saved');
+    expect(workflow.open).toBe(true);
+    expect(status('workflowSave')).toBe(t('unsaved'));
+    expect(status('workflowPrepare')).toBe(t('notPrepared'));
+    workflow.querySelectorAll('button').find(node => node.textContent === t('prepareForClass'))!.click();
+    await vi.waitFor(() => expect(mocks.player.load).toHaveBeenCalledTimes(2));
+    expect(status('workflowSave')).toBe(t('unsaved'));
+    expect(status('workflowPrepare')).toBe(t('prepared'));
+    expect(mocks.saveRoutineWorkingCopy).not.toHaveBeenCalled();
+  });
+
+  it('unified app: links validation issues to the setting group that needs review', async () => {
+    await open();
+    const routine = currentDraft();
+    routine.beepEvery = -1;
+    (mocks.renderEditor.mock.lastCall![2] as () => void)();
+    const validation = nodes.find(node => node.className === 'validation')!;
+    expect(validation.hidden).toBe(false);
+    const link = validation.querySelectorAll('a')[0]!;
+    expect(link.getAttribute('href')).toBe('#routine-alert-section');
+    expect(link.textContent).toBe(t('reviewAlerts'));
+    const review = button(t('reviewRoutineErrors'));
+    expect(review.disabled).toBe(false);
+    review.click();
+    expect(document.activeElement).toBe(validation);
+    expect(mocks.saveRoutineWorkingCopy).not.toHaveBeenCalled();
   });
 
   it('unified app: keeps explicit Retry after preparation fails and silently retries current content', async () => {

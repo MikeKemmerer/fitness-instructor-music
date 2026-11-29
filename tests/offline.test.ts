@@ -2966,7 +2966,7 @@ describe('custom filler storage', () => {
     const recording = await fillerFixture(blob);
     const routine = newRoutine();
     routine.tracks = [{ id: 'song', title: 'Song', duration: 2, bpm: 100, firstBeat: 0, cues: [], bodyArea: '' }];
-    routine.filler = { ...routine.filler, sound: 'recording', recording };
+    routine.filler = { ...routine.filler, mode: 'hold', sound: 'recording', recording };
     expect(await getReadiness(routine)).toEqual({ ready: false, missing: ['song', 'filler-custom'] });
     await expect(cacheCloudRoutine(routine)).rejects.toThrow('missing_audio');
     await cacheCloudTrack('song', blob, recording.asset.sha256);

@@ -2,14 +2,13 @@ import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_SKIP_FADE, transitionAft
 import type { Player, PlayerState } from '../../shared/player-contract';
 import { routineClassAudio, type ClassAudio, type ClassPhase } from '../../shared/class-plan';
 import { getReadiness, getReadinessClass, getTrackBlob, getTrackFadeProfile, MAX_DECODED_BYTES, MAX_TRACK_SECONDS, saveTrackFadeProfile } from './offline';
-import { analyzeFadeProfile, sweetTransition, type FadeProfile, type SweetTransition } from './fade-profile';
+import { analyzeFadeProfile, type FadeProfile } from './fade-profile';
+import { routinePlan, transitionOverlap, usesSweetBoundary, type ProfileLookup, type RoutineSegment } from './routine-timing';
 import { getFillerBuffer, LOFI_ASSET, releaseFillerCache } from './filler-audio';
 import { assertRuntimeDecoderAvailable, decodeRuntimeAudio, estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, registerRuntimePcm, runtimePcmBytes } from './native-audio';
 import { classFillers, classPhases, fillerKey, snapshotClassAudio } from './session-runtime';
 
-export function transitionOverlap(requested: number, outgoing: number, incoming: number): number {
-  return Math.max(0, Math.min(requested, outgoing / 2, incoming / 2));
-}
+export { transitionOverlap };
 
 export function projectCues(track: Track, elapsed: number, crucialOnly = false) {
   const cues = track.cues.filter(cue => !crucialOnly || cue.crucial === true).map(cue => ({ note: cue.note, seconds: cueSeconds(cue, track) }))
@@ -51,15 +50,7 @@ interface GainPoint {
   level: number;
 }
 
-interface Segment {
-  kind: 'song' | 'filler';
-  trackIndex: number;
-  start: number;
-  duration: number;
-  filler?: Filler;
-  crossfade?: number;
-  /** Seconds before the end where this song starts fading out (sweet fades); otherwise the next start. */
-  fadeOut?: number;
+interface Segment extends RoutineSegment {
   phase?: ClassPhase;
   phaseTrackIndex?: number;
   gainPoints?: GainPoint[];
@@ -78,7 +69,7 @@ const initialState = (): PlayerState => ({
   holding: false, ducked: false, beepsMuted: false, error: null, flashSignal: 0,
 });
 
-export function createPlayer(): Player & { advance(): Promise<void>; previous(): Promise<void>; unload(): void } {
+export function createPlayer(): Player & { advance(): Promise<void>; previous(): Promise<void>; unload(): void; preparedProfile: ProfileLookup } {
   let routine: Routine | null = null;
   let classAudio: ClassAudio | undefined;
   let sourceTracks: Track[] = [];
@@ -110,7 +101,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   const listeners = new Set<(state: PlayerState) => void>();
   const buffers = new Map<number, AudioBuffer>();
   const voices = new Map<Segment, Voice>();
-  const profiles = new Map<number, FadeProfile>();
+  const profiles = new Map<string, FadeProfile>();
   const unregisterPcm = registerRuntimePcm(() => [...buffers.values(), ...fillerBuffers.values(),
     ...[...voices.values()].flatMap(voice => voice.source.buffer ? [voice.source.buffer] : [])]);
   const alarms = new Map<OscillatorNode, { gain: GainNode; when: number }>();
@@ -130,70 +121,31 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     for (const listener of listeners) listener({ ...state });
   };
 
-  function sweetFor(outgoing: number, incoming: number): SweetTransition | null {
-    if (!routine || routine.crossfadeMode !== 'sweet') return null;
-    const after = routine.tracks[outgoing]?.after;
-    if (after?.mode === 'custom' && after.crossfade !== undefined) return null;
-    const first = profiles.get(outgoing);
-    const second = profiles.get(incoming);
-    if (!first || !second) return null;
-    const track = routine.tracks[outgoing]!;
-    const cues = track.cues.flatMap(cue => { try { return [cueSeconds(cue, track)]; } catch { return []; } }).filter(Number.isFinite);
-    return sweetTransition({ duration: track.duration, profile: first, ...(cues.length ? { lastCue: Math.max(...cues) } : {}) },
-      { duration: routine.tracks[incoming]!.duration, profile: second }, transitionAfter(routine, outgoing).crossfade);
-  }
-
   async function loadFadeProfiles(token: number): Promise<void> {
     profiles.clear();
-    if (!routine || routine.crossfadeMode !== 'sweet') return;
+    if (!routine) return;
     for (const [index, track] of routine.tracks.entries()) {
       if (token !== generation) return;
+      if (!usesSweetBoundary(routine, index) && !(index > 0 && usesSweetBoundary(routine, index - 1))) continue;
       try {
         const cached = await getTrackFadeProfile(track.id);
-        if (cached) { profiles.set(index, cached); continue; }
+        if (token !== generation) return;
+        if (cached) { profiles.set(track.id, cached); continue; }
         const blob = await getTrackBlob(track.id);
         if (!blob || token !== generation) continue;
         await decodeRuntimeAudio(() => blob.arrayBuffer(), estimateRuntimePcm(track.duration), 44100, decoded => {
           if (Math.abs(decoded.duration - track.duration) > 0.1) throw new Error('audio_duration_mismatch');
         }, decoded => {
+          if (token !== generation) return;
           const channels = Array.from({ length: decoded.numberOfChannels }, (_, channel) => decoded.getChannelData(channel));
           const profile = analyzeFadeProfile(channels, decoded.sampleRate);
-          profiles.set(index, profile);
+          profiles.set(track.id, profile);
           void saveTrackFadeProfile(track.id, blob, profile).catch(() => undefined);
         });
       } catch {
         // Without a profile this transition falls back to the fixed crossfade.
       }
     }
-  }
-
-  function addTrackPlan(firstIndex: number, start: number): Segment[] {
-    if (!routine) return [];
-    const result: Segment[] = [];
-    const append = (kind: Segment['kind'], trackIndex: number, duration: number, filler?: Filler) => {
-      const previous = result.at(-1);
-      const sweet = kind === 'song' && previous?.kind === 'song' ? sweetFor(previous.trackIndex, trackIndex) : null;
-      if (previous && sweet) {
-        previous.duration = sweet.cut;
-        previous.fadeOut = sweet.fade;
-        result.push({ kind, trackIndex, duration, crossfade: sweet.fade, start: end(previous) - sweet.fade - sweet.lead });
-        return;
-      }
-      const crossfade = transitionAfter(routine!, previous?.trackIndex ?? trackIndex).crossfade;
-      const requested = kind === 'filler' || previous?.kind === 'filler' ? Math.max(0.01, crossfade) : crossfade;
-      const overlap = previous ? transitionOverlap(requested, previous.duration, duration) : 0;
-      result.push({ kind, trackIndex, duration, filler, crossfade, start: previous ? end(previous) - overlap : start });
-    };
-    for (let index = firstIndex; index < routine.tracks.length; index++) {
-      append('song', index, routine.tracks[index].duration);
-      if (index === routine.tracks.length - 1) break;
-      const { filler } = transitionAfter(routine, index);
-      if (filler.mode !== 'none' && (filler.seconds > 0 || filler.mode === 'hold')) {
-        append('filler', index, filler.mode === 'hold' ? Infinity : filler.seconds, filler);
-        if (filler.mode === 'hold') break;
-      }
-    }
-    return result;
   }
 
   function appendPhase(result: Segment[], phase: ClassPhase, start: number): void {
@@ -211,7 +163,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   function phasePlan(phase: ClassPhase, start: number, firstIndex = 0): Segment[] {
     if (!routine || phase === 'finished') return [];
     if (phase === 'routine') {
-      const result = addTrackPlan(firstIndex, start);
+      const result: Segment[] = routinePlan(routine, id => profiles.get(id), firstIndex, start).segments;
       const last = result.at(-1);
       if (last?.kind === 'song' && last.trackIndex === routine.tracks.length - 1 && classAudio) {
         appendPhase(result, nextPhase('routine'), end(last));
@@ -1092,6 +1044,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   }
 
   return {
+    preparedProfile: id => ready ? profiles.get(id) : undefined,
     async load(value, audio) {
       if (disposed) throw new Error('player_disposed');
       running = false;

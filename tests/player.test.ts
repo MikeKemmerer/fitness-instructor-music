@@ -394,6 +394,7 @@ describe('local Web Audio player', () => {
   let nextFrame: FrameRequestCallback | undefined;
   const routine = () => {
     const value = newRoutine();
+    delete value.crossfadeMode;
     value.tracks = storage.durations.map((duration, index) => ({
       ...structuredClone(track), id: String(index), duration,
       cues: [{ id: 'start', anchor: { kind: 'timestamp' as const, seconds: 0 }, note: `Song ${index}` }],
