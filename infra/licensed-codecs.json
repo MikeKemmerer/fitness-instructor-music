@@ -30,8 +30,8 @@
       "path": "frontend/public/sources/ffmpeg-audio-core-v1-source.zip",
       "publicPath": "/sources/ffmpeg-audio-core-v1-source.zip",
       "mimeType": "application/zip",
-      "bytes": 19529793,
-      "sha256": "283be4c555c6209a291bf69aaf969e829ce7230aa8d93c64bbf8b693b14d637d",
+      "bytes": 19531374,
+      "sha256": "c91b9eeed7ae250fc358fc658e15a8513402cbe864e9a16674f1172996e2c3e3",
       "cache": false,
       "deploy": true
     },
@@ -60,8 +60,8 @@
       "path": "frontend/public/licenses/ffmpeg-audio-core-v1-SBOM.json",
       "publicPath": "/licenses/ffmpeg-audio-core-v1-SBOM.json",
       "mimeType": "application/json",
-      "bytes": 5439,
-      "sha256": "b40f41e976bd8cb9f0b5373001caa760debaf8e3ea12d8a58d14d4e1adb3a211",
+      "bytes": 5591,
+      "sha256": "617c0d81850ed9741b01899def321d354b8a9f3f45ac7243f513216bc6610eb7",
       "cache": true,
       "deploy": true
     }

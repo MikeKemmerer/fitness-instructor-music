@@ -17,9 +17,7 @@ let publicBytes;
 function fixture() {
   publicBytes ??= new Map(codecManifest.artifacts.map(artifact => [buildPath(artifact), readFileSync(new URL(artifact.path, root))]));
   const config = {
-    platform: { apiRuntime: 'node:22' },
     routes: [
-      { route: '/api/*', allowedRoles: ['anonymous'] },
       { route: '/.auth/login/aad', statusCode: 404 },
       { route: '/.auth/login/github', statusCode: 404 },
       { route: source.publicPath, allowedRoles: ['anonymous'] },
@@ -46,10 +44,10 @@ test('exact handoff artifacts pass the release gate and all bytes count toward F
   assert.equal(validateCodecManifest(structuredClone(codecManifest)), codecManifest);
   const approved = validateCodecDistribution(files, { required: true });
   assert.equal(approved.size, 6);
-  assert.equal(codecManifest.artifacts.reduce((bytes, artifact) => bytes + artifact.bytes, 0), 22875378);
+  assert.equal(codecManifest.artifacts.reduce((bytes, artifact) => bytes + artifact.bytes, 0), 22877111);
   const report = validateArtifact(files, files.get('staticwebapp.config.json'), [], { requireCodecs: true });
   assert.equal(report.totalBytes, [...files.values()].reduce((bytes, content) => bytes + content.length, 0));
-  assert(report.totalBytes > 22875378 && report.totalBytes < 250000000);
+  assert(report.totalBytes > 22877111 && report.totalBytes < 250000000);
   const local = new Map(codecManifest.artifacts.map(artifact => [artifact.path, files.get(buildPath(artifact))]));
   assert.equal(validateCodecDistribution(local, { location: 'source', required: true }).size, 6);
 });
@@ -58,7 +56,7 @@ test('cache descriptors include only the five pinned offline artifacts, never th
   const { files } = fixture();
   const entries = codecCacheEntries(validateCodecDistribution(files));
   assert.equal(entries.length, 5);
-  assert.equal(entries.reduce((bytes, entry) => bytes + entry.bytes, 0), 3345585);
+  assert.equal(entries.reduce((bytes, entry) => bytes + entry.bytes, 0), 3345737);
   assert(!entries.some(entry => entry.path.startsWith('sources/')));
   for (const entry of entries) {
     const artifact = codecArtifact(entry.path);
@@ -249,23 +247,23 @@ test('exact anonymous source route and codec MIME mappings are required without 
     config => { config.mimeTypes['.wasm'] = 'application/octet-stream'; },
     config => { delete config.mimeTypes['.zip']; },
     config => { config.mimeTypes['.zip'] = 'application/x-tar'; },
-    config => { config.routes.splice(3, 1); },
-    config => { config.routes[3].route = '/sources/*'; },
+    config => { config.routes.splice(2, 1); },
+    config => { config.routes[2].route = '/sources/*'; },
     config => { config.routes.push({ route: '/sources*', allowedRoles: ['anonymous'] }); },
     config => { config.routes.push({ route: '/downloads/*.gz', allowedRoles: ['anonymous'] }); },
     config => { config.routes.push({ route: '/sources/unreviewed.tar.gz', allowedRoles: ['anonymous'] }); },
-    config => { config.routes.push({ ...config.routes[3] }); },
-    config => { config.routes[3].allowedRoles = ['authenticated']; },
-    config => { config.routes[3].redirect = 'https://cdn.invalid/source.zip'; },
-    config => { config.routes[3].rewrite = '/index.html'; },
-    config => { config.routes[3].statusCode = 404; },
-    config => { config.routes[3].methods = ['GET']; },
+    config => { config.routes.push({ ...config.routes[2] }); },
+    config => { config.routes[2].allowedRoles = ['authenticated']; },
+    config => { config.routes[2].redirect = 'https://cdn.invalid/source.zip'; },
+    config => { config.routes[2].rewrite = '/index.html'; },
+    config => { config.routes[2].statusCode = 404; },
+    config => { config.routes[2].methods = ['GET']; },
     config => { config.routes.unshift({ route: '/*', allowedRoles: ['anonymous'] }); },
-    config => { config.routes[3].headers = { 'Content-Type': 'text/html' }; },
-    config => { config.routes[3].headers = { 'Content-Encoding': 'gzip' }; },
-    config => { config.routes[3].headers = { 'X-Content-Type-Options': '' }; },
+    config => { config.routes[2].headers = { 'Content-Type': 'text/html' }; },
+    config => { config.routes[2].headers = { 'Content-Encoding': 'gzip' }; },
+    config => { config.routes[2].headers = { 'X-Content-Type-Options': '' }; },
     config => { delete config.globalHeaders; },
-    config => { config.routes[3].headers = { 'Cache-Control': 'private' }; },
+    config => { config.routes[2].headers = { 'Cache-Control': 'private' }; },
     config => { config.globalHeaders = { 'Cache-Control': 'no-store' }; },
   ]) {
     const { files, config } = fixture();

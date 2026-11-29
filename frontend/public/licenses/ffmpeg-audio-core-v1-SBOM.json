@@ -137,8 +137,8 @@
       "sha256": "978adc54750b888c10b605105bfc22a99ea46ee2b255dad43ccd045e4b90fdf2"
     },
     "frontend/public/sources/ffmpeg-audio-core-v1-source.zip": {
-      "bytes": 19529793,
-      "sha256": "283be4c555c6209a291bf69aaf969e829ce7230aa8d93c64bbf8b693b14d637d"
+      "bytes": 19531374,
+      "sha256": "c91b9eeed7ae250fc358fc658e15a8513402cbe864e9a16674f1172996e2c3e3"
     },
     "frontend/public/licenses/ffmpeg-audio-core-v1-NOTICES.txt": {
       "bytes": 771627,
