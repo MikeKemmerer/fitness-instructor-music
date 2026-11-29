@@ -1735,6 +1735,9 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await row.getByLabel('Value', { exact: true }).press('Tab');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('interval');
   await expect(row.getByLabel('Value', { exact: true })).toHaveValue('1:05.5');
+  const analysis = song.locator('.analysis-details');
+  await expect(analysis).not.toHaveAttribute('open');
+  await analysis.locator(':scope > summary').click();
   await song.getByRole('spinbutton', { name: 'BPM', exact: true }).fill('120');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('count');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('timestamp');
@@ -1750,7 +1753,6 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await song.getByRole('button', { name: 'Delete cue', exact: true }).first().click();
   await expect(song.locator('.cue-row')).toHaveCount(2);
   await song.getByRole('button', { name: 'Pause preview', exact: true }).click();
-  await song.locator('.analysis-details > summary').click();
   await song.getByRole('button', { name: 'Analyze loudness', exact: true }).click();
   const apply = song.getByRole('button', { name: 'Apply recommended level', exact: true });
   await expect(apply).toBeEnabled({ timeout: 30000 });
