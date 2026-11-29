@@ -44,6 +44,9 @@ function intake(input: unknown, kind: LibraryKind): { filename: string; duration
   return { filename, duration: value.duration };
 }
 
+// Revision 1 with a filename means the only write was the one-time intake, so nobody has chosen a title yet.
+export const intakeOnly = (metadata: LibraryMetadata): boolean => metadata.revision === 1 && metadata.filename !== undefined;
+
 export async function storedMetadata(store: BlobStore, kind: LibraryKind, id: string) {
   const stored = await readJson<LibraryMetadata>(store, metadataKey(kind, id), METADATA_BYTES);
   if (!stored) return null;
@@ -111,14 +114,18 @@ export class LibraryManagement {
   }
 
   async describe(headers: Headers, items: ManagedAudioItem[]): Promise<void> {
-    const candidates = items.filter(item => item.kind === 'song' && item.metadata.revision === 0);
+    const candidates = items.filter(item => item.kind === 'song' && (item.metadata.revision === 0 || intakeOnly(item.metadata)));
     if (!candidates.length) return;
     const descriptions = new Map<string, Description | undefined>(candidates.map(item => [item.asset.id, undefined]));
     try { await this.references.scan(headers, candidates[0]!.asset.id, '', undefined, descriptions); }
     catch (error) { if (!(error instanceof ApiError) || error.code !== 'reference_scan_uncertain') throw error; }
     for (const item of candidates) {
       const description = descriptions.get(item.asset.id);
-      if (description) item.metadata = { ...item.metadata, ...description };
+      if (!description) continue;
+      // Intake already measured the file, so only borrow the presentation fields the routine knows.
+      item.metadata = item.metadata.revision === 0 ? { ...item.metadata, ...description } : { ...item.metadata,
+        title: item.metadata.title || description.title, artist: item.metadata.artist || (description.artist ?? ''),
+        ...(item.metadata.bpm === undefined && description.bpm !== undefined ? { bpm: description.bpm } : {}) };
     }
   }
 
@@ -174,7 +181,7 @@ export class LibraryManagement {
       // Intake (filename + duration) is recorded once, at whatever revision the editable metadata has reached.
       if ((old?.value.revision ?? 0) !== expected || (initial && old?.value.filename !== undefined)) throw new ApiError(412, 'revision_conflict');
       if (expected === Number.MAX_SAFE_INTEGER) throw new ApiError(412, 'revision_exhausted');
-      if (!initial) await this.describe(headers, [item]);
+      if (!initial && item.metadata.revision === 0) await this.describe(headers, [item]);
       const metadata: LibraryMetadata = initial ? { ...item.metadata, ...change, revision: expected + 1 }
         : { title: '', artist: '', ...change, revision: expected + 1,
           ...(item.metadata.filename === undefined ? {} : { filename: item.metadata.filename }),

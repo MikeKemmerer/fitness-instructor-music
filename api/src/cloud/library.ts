@@ -4,7 +4,7 @@ import { AssetAdmission } from './admission';
 import { CloudAuth } from './auth';
 import { ApiError, safeId } from './config';
 import { CloudMedia } from './media';
-import { storedMetadata } from './library-management';
+import { intakeOnly, storedMetadata } from './library-management';
 import { LibraryReferences, type Description } from './library-references';
 import { CloudPlaylists } from './plans';
 import { CloudRoutines } from './routines';
@@ -57,8 +57,9 @@ export class CloudLibrary {
     for (const item of items.values()) {
       const metadata = (await storedMetadata(this.store, 'song', item.asset.id))?.value;
       if (!metadata) continue;
-      item.title = metadata.title;
       if (metadata.duration !== undefined) item.duration = metadata.duration;
+      if (intakeOnly(metadata)) continue;
+      item.title = metadata.title;
       if (metadata.bpm === undefined) delete item.bpm;
       else item.bpm = metadata.bpm;
     }

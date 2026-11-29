@@ -75,10 +75,12 @@ test('R17 R18 R22 held duration, percentage controls and transient errors preser
   }
   const first = edit.locator('details[data-track-id]').first();
   const title = await first.locator('.track-title').textContent();
-  await first.locator('..').getByRole('button', { name: `Filler & fade after ${title}`, exact: true }).click();
-  const gap = page.getByRole('dialog'); await gap.getByRole('combobox').first().selectOption('custom');
+  const afterToggle = first.locator('..').getByRole('button', { name: `Filler & fade after ${title}`, exact: true });
+  await afterToggle.click();
+  const gap = first.locator('..').getByRole('group', { name: `Filler & fade after ${title}`, exact: true });
+  await gap.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
   await setSlider(gap.getByRole('slider', { name: 'Filler level', exact: true }), 70);
-  await gap.getByRole('button', { name: 'Apply', exact: true }).click();
+  await afterToggle.click(); await expect(gap).toBeHidden();
   await automaticReady(page);
   await setSlider(page.getByRole('slider', { name: 'Music volume', exact: true }), 55);
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
@@ -377,11 +379,14 @@ test('track reorder: Escape, outside release and small grip clicks never change 
   await demo(page);
   const first = page.locator('details[data-track-id]').first();
   const original = await trackOrder(page);
+  const editToggle = first.locator('.track-edit-toggle');
+  await editToggle.click(); await expect(editToggle).toHaveAttribute('aria-expanded', 'true');
   await first.getByRole('textbox', { name: 'Track title', exact: true }).fill('Editable title <literal>');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.notice [role="status"]')).toContainText('Routine saved locally.');
   const saved = await savedTracks(page);
   const status = await page.locator('.draft-status').textContent();
+  if (await editToggle.getAttribute('aria-expanded') !== 'true') await editToggle.click();
   const titleInput = first.getByRole('textbox', { name: 'Track title', exact: true });
   await titleInput.scrollIntoViewIfNeeded();
   const inputBounds = (await titleInput.boundingBox())!;
@@ -701,7 +706,7 @@ test('invalid timestamps block saving, cue marker seeks never add cues, and dele
   await marker.focus(); await marker.press('Enter');
   await expect(song.locator('.cue-row')).toHaveCount(count);
   const remove = song.locator(`[data-cue-id="${cueId}"]`).getByRole('button', { name: 'Delete cue', exact: true });
-  const trackTitle = await song.getByRole('textbox', { name: 'Track title', exact: true }).inputValue();
+  const trackTitle = (await song.locator(':scope > summary .track-title').textContent())!;
   page.once('dialog', async dialog => { expect(dialog.message()).toContain(cueNote); expect(dialog.message()).toContain(trackTitle); await dialog.dismiss(); });
   await remove.click();
   await expect(remove).toBeFocused();
@@ -1049,13 +1054,14 @@ test('full class workflow uses saved references, silent practice and real audio 
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).fill('0:00.5');
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).press('Tab');
   await first.locator(':scope > summary').click();
-  await first.locator('..').getByRole('button', { name: 'Filler & fade after Routine A.wav', exact: true }).click();
-  const gap = page.getByRole('dialog');
-  await gap.getByRole('combobox').first().selectOption('custom');
+  const afterToggle = first.locator('..').getByRole('button', { name: 'Filler & fade after Routine A.wav', exact: true });
+  await afterToggle.click();
+  const gap = first.locator('..').getByRole('group', { name: 'Filler & fade after Routine A.wav', exact: true });
+  await gap.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
   await gap.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
   await gap.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
   await gap.getByRole('spinbutton', { name: 'Fade length or Sweet maximum (seconds)', exact: true }).fill('0');
-  await gap.getByRole('button', { name: 'Apply', exact: true }).click();
+  await afterToggle.click(); await expect(gap).toBeHidden();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.draft-status')).not.toContainText('Unsaved');
   await automaticReady(page);
@@ -1186,12 +1192,13 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   const id = await first.getAttribute('data-track-id');
   const title = await first.locator('.track-title').textContent();
   await first.locator(':scope > summary').click();
-  await first.locator('..').getByRole('button', { name: `Filler & fade after ${title}`, exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
-  await dialog.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
-  await dialog.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
-  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  const afterToggle = page.locator(`.track-card[data-track-id="${id}"]`).getByRole('button', { name: `Filler & fade after ${title}`, exact: true });
+  await afterToggle.click();
+  const panel = page.locator(`.track-card[data-track-id="${id}"]`).getByRole('group', { name: `Filler & fade after ${title}`, exact: true });
+  await panel.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
+  await panel.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
+  await panel.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
+  await panel.getByRole('combobox', { name: 'Filler sound', exact: true }).press('Escape'); await expect(panel).toBeHidden(); await expect(afterToggle).toBeFocused();
   const indicator = page.locator(`[data-after-track-id="${id}"]`);
   await expect(first).not.toHaveAttribute('open');
   await expect(indicator).toBeVisible();
@@ -1215,9 +1222,8 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(indicator).toContainText('Synthetic drums / Until Continue');
-  await page.locator(`.track-card[data-track-id="${id}"]`).getByRole('button', { name: `Filler & fade after ${title}`, exact: true }).click();
-  await dialog.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('inherit');
-  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await afterToggle.click();
+  await panel.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('inherit');
   await expect(indicator).toBeHidden();
 });
 
@@ -1729,6 +1735,9 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await row.getByLabel('Value', { exact: true }).press('Tab');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('interval');
   await expect(row.getByLabel('Value', { exact: true })).toHaveValue('1:05.5');
+  const analysis = song.locator('.analysis-details');
+  await expect(analysis).not.toHaveAttribute('open');
+  await analysis.locator(':scope > summary').click();
   await song.getByRole('spinbutton', { name: 'BPM', exact: true }).fill('120');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('count');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('timestamp');
@@ -1744,7 +1753,6 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await song.getByRole('button', { name: 'Delete cue', exact: true }).first().click();
   await expect(song.locator('.cue-row')).toHaveCount(2);
   await song.getByRole('button', { name: 'Pause preview', exact: true }).click();
-  await song.locator('.analysis-details > summary').click();
   await song.getByRole('button', { name: 'Analyze loudness', exact: true }).click();
   const apply = song.getByRole('button', { name: 'Apply recommended level', exact: true });
   await expect(apply).toBeEnabled({ timeout: 30000 });

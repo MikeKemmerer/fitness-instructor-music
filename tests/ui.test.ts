@@ -20,6 +20,7 @@ import type { PlayerState } from '../shared/player-contract';
 import type { AudioPreview, PreviewState } from '../shared/preview-contract';
 import { t } from '../frontend/src/i18n';
 import { contentFingerprint, hasInvalidCueTimes, sortedCues } from '../frontend/src/editor';
+import { isTransitionsReviewed, setTransitionsReviewed } from '../frontend/src/transition-review';
 import { createExportPanel } from '../frontend/src/export-panel';
 import { defaultExportColumns, defaultPdfColumns, exportColumns, type ExportSnapshot } from '../frontend/src/exports';
 import { startApplication } from '../frontend/src/bootstrap';
@@ -1548,7 +1549,7 @@ describe('track reordering', () => {
 describe('editor committed controls', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  const setup = async (recordings: FillerRecording[] = []) => {
+  const setup = async (recordings: FillerRecording[] = [], extra: { reviewChanged?: () => void; canEdit?: () => boolean } = {}) => {
     stubDocument();
     const routine = newRoutine();
     routine.beepRemaining = 10;
@@ -1575,7 +1576,7 @@ describe('editor committed controls', () => {
     const actual = await vi.importActual<typeof import('../frontend/src/editor')>('../frontend/src/editor');
     const session = actual.renderEditor(host as unknown as HTMLElement, routine, changed,
       { preview, detectBpm, analyzeLoudness, fillerRecordings: () => recordings,
-        isBusy: () => guards.busy, isCurrent: () => guards.current });
+        isBusy: () => guards.busy, isCurrent: () => guards.current, ...extra });
     const input = (label: string) => {
       const wrapper = host.querySelectorAll('label').find(node => node.textContent === label || node.children.some(child => child.textContent === label))!;
       return wrapper.children.find(child => ['input', 'select', 'textarea'].includes(child.tag))!;
@@ -1629,18 +1630,81 @@ describe('editor committed controls', () => {
     expect(host.querySelectorAll('section').some(node => node.id === 'routine-alert-section')).toBe(true);
     const opener = button(t('afterTrack', { name: track.title }));
     opener.click();
-    const dialog = host.querySelectorAll('dialog')[0]!;
-    const fieldset = dialog.querySelectorAll('fieldset').find(node => node.classList.contains('fade-style-options'))!;
+    expect(opener.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelectorAll('dialog')).toHaveLength(0);
+    const panel = host.querySelectorAll('fieldset').find(node => node.id === `after-panel-${track.id}`)!;
+    expect(panel.hidden).toBe(false);
+    expect(opener.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.querySelectorAll('legend')[0]!.textContent).toBe(t('afterTrack', { name: track.title }));
+    const fieldset = panel.querySelectorAll('fieldset').find(node => node.classList.contains('fade-style-options'))!;
     const radios = fieldset.querySelectorAll('input');
     expect(radios).toHaveLength(3);
     expect(radios[0]!.checked).toBe(true);
     radios[1]!.checked = true;
     radios[1]!.dispatchEvent(new Event('change'));
-    dialog.querySelectorAll('button').find(node => node.title === t('apply'))!.click();
     expect(track.after).toEqual({ mode: 'inherit', crossfadeMode: 'fixed' });
     expect(routine.crossfadeMode).toBe('sweet');
     expect(changed).toHaveBeenCalledOnce();
+    opener.click();
+    expect(panel.hidden).toBe(true);
+    expect(opener.getAttribute('aria-expanded')).toBe('false');
     session.dispose();
+  });
+
+  it('keeps song details compact until explicit edit and separates tempo analysis from levels', async () => {
+    const { host, session, button } = await setup();
+    const facts = host.querySelectorAll('.track-facts')[0]!;
+    const fields = host.querySelectorAll('div').find(node => node.id === 'track-details-song')!;
+    const analysis = host.querySelectorAll('.analysis-details')[0]!;
+    expect(facts.hidden).toBe(false);
+    expect(fields.hidden).toBe(true);
+    expect(analysis.open).toBe(false);
+    expect(analysis.querySelectorAll('fieldset').map(group => group.querySelectorAll('legend')[0]?.textContent))
+      .toEqual([t('tempo'), t('levels')]);
+    button(t('editDetails', { name: 'Song' })).click();
+    expect(facts.hidden).toBe(true);
+    expect(fields.hidden).toBe(false);
+    expect(document.activeElement).toBe(fields.querySelectorAll('input')[0]);
+    button(t('doneEditing', { name: 'Song' })).click();
+    expect(fields.hidden).toBe(true);
+    expect(facts.hidden).toBe(false);
+    session.dispose();
+  });
+
+  it('collapses reviewed transitions without dirtying the routine and asks again after a fade change', async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => { stored.set(key, value); } });
+    const reviewChanged = vi.fn();
+    const { routine, host, session, button, changed } = await setup([], { reviewChanged });
+    const details = host.querySelectorAll('.transition-details')[0]!;
+    const badge = host.querySelectorAll('.reviewed-badge')[0]!;
+    const actions = host.querySelectorAll('.transition-review-actions')[0]!;
+    expect(details.open).toBe(true);
+    expect(badge.hidden).toBe(true);
+    expect(actions.hidden).toBe(false);
+    button(t('markReviewed')).click();
+    expect(details.open).toBe(false);
+    expect(badge.hidden).toBe(false);
+    expect(actions.hidden).toBe(true);
+    expect(isTransitionsReviewed(routine)).toBe(true);
+    expect(reviewChanged).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    routine.tracks[0]!.after = { mode: 'none' };
+    session.refreshTiming();
+    expect(isTransitionsReviewed(routine)).toBe(false);
+    expect(details.open).toBe(true);
+    button(t('markReviewed')).click();
+    expect(details.open).toBe(false);
+    routine.crossfadeMode = routine.crossfadeMode === 'sweet' ? 'fixed' : 'sweet';
+    session.refreshTiming();
+    expect(isTransitionsReviewed(routine)).toBe(false);
+    expect(badge.hidden).toBe(true);
+    expect(actions.hidden).toBe(false);
+    session.dispose();
+    const viewer = await setup([], { canEdit: () => false });
+    expect(viewer.host.querySelectorAll('.transition-review-actions')[0]!.hidden).toBe(true);
+    viewer.session.dispose();
   });
 
   it('shows active custom filler immediately after its collapsed track and distinguishes dormant or disabled rules', async () => {
@@ -3340,6 +3404,33 @@ describe('UI persistence and transport wiring', () => {
     expect(status('workflowSave')).toBe(t('unsaved'));
     expect(status('workflowPrepare')).toBe(t('prepared'));
     expect(mocks.saveRoutineWorkingCopy).not.toHaveBeenCalled();
+  });
+
+  it('unified app: checks off completed setup steps and counts reviewed transitions without dirtying the draft', async () => {
+    await open();
+    await vi.waitFor(() => expect(mocks.player.load).toHaveBeenCalledTimes(1));
+    const workflow = nodes.find(node => node.className === 'routine-workflow')!;
+    type Step = 'workflowMusic' | 'workflowTransitions' | 'workflowSave' | 'workflowPrepare';
+    const row = (label: Step) => workflow.querySelectorAll('li')
+      .find(item => item.querySelectorAll('strong')[0]?.textContent === t(label))!;
+    const mark = (label: Step) => row(label).querySelectorAll('input').find(input => input.classList.contains('step-mark')) as unknown as HTMLInputElement;
+    const progress = workflow.querySelectorAll('progress')[0]! as unknown as { max: number; value: number };
+    await vi.waitFor(() => expect(mark('workflowPrepare').checked).toBe(true));
+    expect(mark('workflowPrepare').type).toBe('checkbox');
+    expect(mark('workflowPrepare').disabled).toBe(true);
+    expect(row('workflowMusic').classList.contains('step-done')).toBe(true);
+    expect(row('workflowTransitions').classList.contains('step-todo')).toBe(true);
+    expect(mark('workflowTransitions').checked).toBe(false);
+    expect(row('workflowTransitions').getAttribute('aria-current')).toBe('step');
+    expect(row('workflowMusic').getAttribute('aria-current')).toBeNull();
+    expect(progress.max).toBe(4);
+    expect(progress.value).toBe(3);
+    setTransitionsReviewed(currentDraft(), true);
+    (mocks.renderEditor.mock.lastCall![3] as { reviewChanged(): void }).reviewChanged();
+    expect(mark('workflowTransitions').checked).toBe(true);
+    expect(progress.value).toBe(4);
+    expect(workflow.querySelectorAll('li').some(item => item.getAttribute('aria-current') === 'step')).toBe(false);
+    expect(row('workflowSave').querySelectorAll('span').at(-1)?.textContent).toBe(t('saved'));
   });
 
   it('unified app: scrolls setup shortcuts to their focused destinations', async () => {

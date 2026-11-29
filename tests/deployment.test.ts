@@ -35,3 +35,19 @@ describe('hosted entry boundary', () => {
     expect(config.globalHeaders['Referrer-Policy']).toBe('no-referrer');
   });
 });
+
+describe('sign-in version footer', () => {
+  it('stamps the release version into the single sign-in placeholder and refuses anything else', async () => {
+    const buildInfoPath = '../frontend/build-info.mjs';
+    const { stampAppVersion, versionPlaceholder } = await import(buildInfoPath) as {
+      stampAppVersion(page: string, version: string): string; versionPlaceholder: string;
+    };
+    const page = readFileSync(new URL('../frontend/public/signin.html', import.meta.url), 'utf8');
+    expect(page.split(versionPlaceholder)).toHaveLength(2);
+    const stamped = stampAppVersion(page, '0.2.1');
+    expect(stamped).toContain('<footer class="access-footer">Version <span id="app-version">0.2.1</span></footer>');
+    expect(stamped).not.toContain(versionPlaceholder);
+    expect(() => stampAppVersion(stamped, '0.2.1')).toThrow('refusing to stamp');
+    expect(() => stampAppVersion(page, '<script>')).toThrow('Invalid app version');
+  });
+});

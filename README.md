@@ -47,6 +47,12 @@ Save control. Track order > Add track offers From audio library, From Plex and I
 Share beside the title opens the existing Excel/PDF exports. These layout changes
 await remote screenshot review; no local preview is started on this workstation.
 
+The sign-in screen shows the release version used by the app footer. Routine setup
+marks completed steps with checkboxes; reviewing filler and fades collapses that
+section, and changing those settings clears its reviewed state. Song details are
+read-only and compact until Edit details is selected; analysis and levels are
+grouped separately, and per-song filler/fade controls expand inline.
+
 One Routine contains walk-in songs, pre-routine filler, set list/cues/per-gap filler,
 post-routine filler, walk-out songs, levels and crossfades. The single hosted
 **Save** first saves that full value durably on this device, then attempts
