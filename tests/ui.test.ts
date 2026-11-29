@@ -1258,7 +1258,7 @@ describe('track reordering', () => {
       const list = host.querySelectorAll('.track-list')[0]!;
       vi.spyOn(list, 'getBoundingClientRect').mockReturnValue({ x: 100, y: 100, left: 100, right: 400,
         top: 100, bottom: 430, width: 300, height: 330 });
-      host.querySelectorAll('details[data-track-id]').forEach((card, index) => {
+      host.querySelectorAll('.track-card').forEach((card, index) => {
         vi.spyOn(card, 'getBoundingClientRect').mockReturnValue({ x: 100, y: 110 + index * 100,
           left: 100, right: 400, top: 110 + index * 100, bottom: 200 + index * 100, width: 300, height: 90 });
       });
@@ -1621,7 +1621,10 @@ describe('editor committed controls', () => {
     routine.tracks.push({ ...structuredClone(track), id: 'next-song', title: 'Next song' });
     const status = host.querySelectorAll('.after-track-status')[0]!;
     const details = host.querySelectorAll('.track-editor')[0]!;
+    const card = details.parentNode!;
     details.open = false;
+    expect(details.children[0]!.children).not.toContain(button(t('afterTrack', { name: track.title })));
+    expect(card.classList.contains('track-card')).toBe(true);
     session.syncAvailability(); expect(status.hidden).toBe(true);
     track.after = { mode: 'custom', filler: { mode: 'hold', sound: 'drums', bpm: 100, seconds: 0, gain: 0.5 }, crossfade: 2 };
     session.syncAvailability();
@@ -1629,7 +1632,9 @@ describe('editor committed controls', () => {
     expect(status.children[0]!.textContent).toBe(t('customGapActive', { name: track.title }));
     expect(status.children[1]!.textContent).toContain(t('drums'));
     expect(status.children[1]!.textContent).toContain(t('openHold'));
-    expect(details.parentNode!.children[details.parentNode!.children.indexOf(details) + 1]).toBe(status);
+    expect(card.children[0]).toBe(details);
+    expect(card.children[1]!.classList.contains('after-track-controls')).toBe(true);
+    expect(card.children[1]!.children[1]).toBe(status);
     expect(button(t('afterTrack', { name: track.title })).attributes.get('aria-describedby')).toBe(`after-track-${track.id}`);
     routine.locked = true; session.syncAvailability();
     expect(status.hidden).toBe(false); expect(button(t('afterTrack', { name: track.title })).disabled).toBe(true);

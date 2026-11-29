@@ -209,6 +209,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   cancelers.push(trackReorder.cancel);
   refreshers.push(trackReorder.sync);
   routine.tracks.forEach((track, index) => {
+    const trackCard = element('div', 'track-card');
+    trackCard.dataset.trackId = track.id;
     const details = element('details', 'track-editor');
     details.dataset.trackId = track.id;
     details.open = existing.length ? expanded.has(track.id) : index === 0;
@@ -219,7 +221,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     grip.dataset.trackId = track.id;
     grip.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
     grip.setAttribute('aria-pressed', 'false');
-    trackReorder.bind(track, details, grip);
+    trackReorder.bind(track, trackCard, grip);
     summary.append(grip, element('span', 'track-number', String(index + 1).padStart(2, '0')), summaryTitle,
       element('span', 'mono muted', formatTime(track.duration)));
     details.append(summary);
@@ -465,7 +467,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       }
     };
     refreshers.push(syncAfterStatus);
-    summary.append(afterButton);
+    const afterControls = element('div', 'after-track-controls');
+    afterControls.append(afterButton, afterStatus);
     const grid = element('div', 'field-grid');
     const rows = new Map<string, { row: HTMLDivElement; note: HTMLTextAreaElement; update: () => void }>();
     const cueRows = element('div', 'cue-rows');
@@ -838,7 +841,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     trackFields.append(tools, grid, analysis, cueList);
     body.append(auditionControls, trackFields);
     details.append(body);
-    trackList.append(details, afterStatus);
+    trackCard.append(details, afterControls);
+    trackList.append(trackCard);
   });
   const transitions = element('section', 'editor-section');
   transitions.id = 'routine-transition-section';
