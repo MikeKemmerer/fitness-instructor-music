@@ -206,6 +206,7 @@ class TestElement extends EventTarget {
     this.dispatchEvent(Object.assign(new Event('lostpointercapture'), { pointerId }));
   }
   focus() { Object.assign(document, { activeElement: this }); }
+  scrollIntoView = vi.fn();
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
   setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; }
   append(...children: TestElement[]) { for (const child of children) this.insertBefore(child, null); }
@@ -548,6 +549,31 @@ describe('unified audio picker', () => {
     expect(media).toEqual({ [tracks[0].id]: harness.items[0]!.asset });
     expect(harness.library.downloadTracks).toHaveBeenCalledOnce(); expect(harness.preview.getState().playing).toBe(false);
     expect(harness.root.querySelector('dialog')).toBeNull(); expect(harness.preview.dispose).not.toHaveBeenCalled();
+    harness.picker.dispose();
+  });
+
+  it('keeps focus on the selected song when its row is refreshed', async () => {
+    const harness = await previewHarness();
+    const checkbox = harness.row().querySelector('input')!;
+    checkbox.focus();
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('change'));
+    expect(document.activeElement).toBe(harness.row().querySelector('input'));
+    expect(harness.row().querySelector('input')!.checked).toBe(true);
+    harness.picker.dispose();
+  });
+
+  it('keeps preview focus through loading and returns to the song when stop becomes disabled', async () => {
+    const harness = await previewHarness();
+    harness.choose();
+    const play = harness.row().querySelectorAll('button').find(node => node.title === t('playPreview'))!;
+    play.focus(); play.click();
+    await vi.waitFor(() => expect(harness.preview.getState().playing).toBe(true));
+    const pause = harness.row().querySelectorAll('button').find(node => node.title === t('pausePreview'))!;
+    expect(document.activeElement).toBe(pause);
+    const stop = harness.row().querySelectorAll('button').find(node => node.title === t('stop'))!;
+    stop.focus(); stop.click();
+    expect(document.activeElement).toBe(harness.row().querySelector('input'));
     harness.picker.dispose();
   });
 
@@ -1304,7 +1330,8 @@ describe('track reordering', () => {
     expect(changed).toHaveBeenCalledExactlyOnceWith(true);
     expect(grip()).not.toBe(handle); expect(document.activeElement).toBe(grip());
     expect(host.querySelectorAll('details[data-track-id]').filter(card => card.open).map(card => card.dataset.trackId)).toEqual(['third', 'first']);
-    expect(host.querySelectorAll('.visually-hidden')[0]!.textContent).toBe(t('trackReordered', { name: '<first>', position: 3, count: 3 }));
+    expect(host.querySelectorAll('p').find(node => node.classList.contains('visually-hidden'))!.textContent)
+      .toBe(t('trackReordered', { name: '<first>', position: 3, count: 3 }));
     expect(handle.hasPointerCapture(7)).toBe(false); expect(fixture.frames.size).toBe(0);
     fixture.session.dispose();
   });
@@ -1459,7 +1486,7 @@ describe('track reordering', () => {
     expect(fixture.routine.tracks).toEqual([before.tracks[0], before.tracks[2], before.tracks[1]]);
     expect(fixture.routine.tracks[1]).toBe(fixture.original[2]);
     expect(document.activeElement).toBe(fixture.grip('third'));
-    expect(fixture.host.querySelectorAll('.visually-hidden')[0]!.textContent)
+    expect(fixture.host.querySelectorAll('p').find(node => node.classList.contains('visually-hidden'))!.textContent)
       .toBe(t('trackReordered', { name: '<third>', position: 2, count: 3 }));
     expect(fixture.changed).toHaveBeenCalledExactlyOnceWith(true); fixture.session.dispose();
   });
@@ -1902,6 +1929,11 @@ describe('editor committed controls', () => {
     const count = originalRows.get('count')!.children[1]!.children[0]!;
     count.value = '';
     count.dispatchEvent(new Event('input'));
+    const feedback = originalRows.get('count')!.querySelectorAll('p').find(node => node.className === 'preview-status')!;
+    const help = originalRows.get('count')!.querySelectorAll('span').find(node => node.className === 'visually-hidden')!;
+    expect(count.getAttribute('aria-describedby')).toBe(help.id);
+    expect(help.textContent).toBe(t('invalidCueTime'));
+    expect(feedback.textContent).toBe(t('invalidCueTime'));
     count.dispatchEvent(new Event('blur'));
     expect(rows().map(row => row.dataset.cueId)).toEqual(['later', 'equal', 'count']);
     expect(track.cues.map(cue => cue.id)).toEqual(['later', 'equal', 'count']);
@@ -3308,6 +3340,40 @@ describe('UI persistence and transport wiring', () => {
     expect(status('workflowSave')).toBe(t('unsaved'));
     expect(status('workflowPrepare')).toBe(t('prepared'));
     expect(mocks.saveRoutineWorkingCopy).not.toHaveBeenCalled();
+  });
+
+  it('unified app: scrolls setup shortcuts to their focused destinations', async () => {
+    const track = new TestElement('details', 'track-editor');
+    const cue = new TestElement('textarea');
+    track.querySelector = vi.fn(() => cue);
+    const section = new TestElement('section');
+    const heading = new TestElement('h2'); section.append(heading);
+    mocks.renderEditor.mockImplementation((host: TestElement) => {
+      const content = new TestElement('fieldset'); content.dataset.editorContent = '';
+      host.replaceChildren(content);
+      host.querySelector = vi.fn((selector: string) => selector === '.track-editor' ? track
+        : selector === '#routine-transition-section' ? section : null);
+      return mocks.editorSession;
+    });
+    await open();
+    const workflow = nodes.find(node => node.className === 'routine-workflow')!;
+    workflow.querySelectorAll('button').find(node => node.textContent === t('workflowAddCues'))!.click();
+    expect(track.open).toBe(true);
+    expect(cue.scrollIntoView).toHaveBeenCalledWith({ block: 'center', inline: 'nearest' });
+    expect(document.activeElement).toBe(cue);
+    workflow.querySelectorAll('button').find(node => node.textContent === t('workflowReviewTransitions'))!.click();
+    expect(heading.scrollIntoView).toHaveBeenCalledWith({ block: 'center', inline: 'nearest' });
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it('unified app: distinguishes an empty routine library from an unmatched search', async () => {
+    records.clear();
+    await import('../frontend/src/main');
+    const empty = () => nodes.find(node => node.className === 'routine-library-rows')!.querySelector('.chooser-empty')!;
+    await vi.waitFor(() => expect(empty()?.textContent).toBe(t('noRoutinesYet')));
+    const search = nodes.find(node => node.getAttribute('aria-label') === t('searchRoutines'))!;
+    search.value = 'missing'; search.dispatchEvent(new Event('input'));
+    expect(empty().textContent).toBe(t('noRoutineMatches'));
   });
 
   it('unified app: links validation issues to the setting group that needs review', async () => {

@@ -296,6 +296,7 @@ td:nth-child(3), th:nth-child(3) { width: 43%; }
 .editor-actions > .draft-protection { flex: 1 1 240px; min-inline-size: 0; }
 .editor-actions > .draft-status { flex: 1 1 140px; text-align: end; }
 .editor-actions > .button { flex: none; }
+.editor-actions > .command-menu > .command-menu-items { scroll-margin-block-end: 8px; }
 .routine-workflow { margin-block: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
 .routine-workflow > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-block-size: 48px; padding: var(--space-3) var(--space-4); font-weight: 600; }
 .routine-workflow > p, .routine-workflow > progress, .routine-workflow-steps { margin-inline: var(--space-4); }
@@ -347,15 +348,13 @@ td:nth-child(3), th:nth-child(3) { width: 43%; }
   .editor-heading-actions { position: relative; grid-row: 2; flex-wrap: wrap; }
   .editor-heading-actions > .button { flex: 1 1 auto; white-space: normal; }
   .editor-heading-actions .export-section { position: static; }
-  /* Keep the sticky bar to two compact rows: icon controls on row 1, status text on row 2 --
-     otherwise Undo/Redo/status text/Save/menu compete for one row and Save+menu wrap awkwardly. */
   .editor-actions { padding-block: 8px; gap: 6px 8px; }
-  .editor-actions > .draft-protection { order: 1; flex: none; }
-  .editor-actions > .draft-protection > .muted { max-inline-size: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .editor-actions > .primary { order: 1; margin-inline-start: 0; inline-size: 44px; padding: 10px; }
-  .editor-actions > .primary span { display: none; }
-  .editor-actions > .command-menu { order: 1; }
-  .editor-actions > .draft-status { order: 2; flex: 1 1 100%; text-align: start; font-size: .78rem; }
+  .editor-actions > .draft-protection { display: contents; }
+  .editor-actions > .draft-protection > .button, .editor-actions > .primary, .editor-actions > .command-menu { order: 1; }
+  .editor-actions > .primary { margin-inline-start: auto; }
+  .editor-actions > .command-menu { position: static; }
+  .editor-actions > .draft-protection > .muted, .editor-actions > .draft-status { order: 2; flex: 1 1 120px; min-inline-size: 0; text-align: start; font-size: .78rem; }
+  .editor-actions > .draft-protection > .muted:empty, .editor-actions > .draft-status:empty { display: none; }
 }
 @media (max-width: 480px) {
   .chooser-dialog { inline-size: calc(100% - 16px); max-block-size: calc(100dvh - 16px); padding: 16px; }

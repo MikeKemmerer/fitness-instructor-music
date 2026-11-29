@@ -236,20 +236,29 @@ export function createAudioLibraryPicker(context: {
     const searchBox = element('div', 'audio-library-search'); searchBox.append(search);
     const actions = element('div', 'audio-library-actions');
     actions.append(iconButton(t('cancel'), X, () => dismiss?.(), true), add);
-    function render() {
+    type RowFocus = { item: Item; control: 'checkbox' | 'play' | 'stop' };
+    const rowFocus = new Map<HTMLElement, RowFocus>();
+    function render(focusItem?: Item) {
+      const previousFocus = focusItem ? { item: focusItem, control: 'checkbox' as const }
+        : rowFocus.get(document.activeElement as HTMLElement);
+      rowFocus.clear();
       rows.replaceChildren();
       const query = search.value.trim().toLocaleLowerCase('en-US');
       let shown = 0;
+      let focusTarget: HTMLElement | undefined;
       for (const item of items.values()) {
         if (query && ![label(item), item.artist ?? ''].some(value => value.toLocaleLowerCase('en-US').includes(query))) continue;
         shown++;
         const checkbox = element('input'); checkbox.type = 'checkbox'; checkbox.checked = selected.has(item.asset.id); checkbox.disabled = busy;
+        rowFocus.set(checkbox, { item, control: 'checkbox' });
+        if (item === previousFocus?.item && !checkbox.disabled) focusTarget = checkbox;
         checkbox.addEventListener('change', () => {
           if (busy) return;
           try { current(); } catch { dismiss?.(); return; }
+          const restoreFocus = document.activeElement === checkbox;
           if (checkbox.checked) selected.set(item.asset.id, item);
           else { selected.delete(item.asset.id); if (previewItem === item) cancelPreview(); }
-          render();
+          render(restoreFocus ? item : undefined);
         });
         const row = element('div', 'audio-library-row');
         const pick = field(label(item), checkbox);
@@ -267,6 +276,12 @@ export function createAudioLibraryPicker(context: {
           });
           play.disabled = busy || !selected.has(item.asset.id) || (previewPending && !active);
           const stop = iconButton(t('stop'), Square, () => cancelPreview()); stop.disabled = !active;
+          rowFocus.set(play, { item, control: 'play' });
+          rowFocus.set(stop, { item, control: 'stop' });
+          if (item === previousFocus?.item) {
+            if (previousFocus.control === 'play' && !play.disabled) focusTarget = play;
+            if (previousFocus.control === 'stop' && !stop.disabled) focusTarget = stop;
+          }
           controls.append(play, stop);
           row.append(controls);
         }
@@ -278,8 +293,9 @@ export function createAudioLibraryPicker(context: {
       more.hidden = !cursor || autoLoading; more.disabled = busy; search.disabled = busy;
       loadingMore.hidden = !autoLoading;
       add.disabled = busy || !selected.size || selected.size > context.remaining();
+      focusTarget?.focus({ preventScroll: true });
     }
-    search.addEventListener('input', render);
+    search.addEventListener('input', () => render());
     root.addEventListener('cancel', event => { event.preventDefault(); dismiss?.(); });
     root.addEventListener('close', () => { if (dialog === root) dismiss?.(); });
     root.append(heading, searchBox, rows, loadingMore, feedback, more, actions);

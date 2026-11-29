@@ -698,6 +698,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       row.dataset.cueId = cue.id;
       const timePreview = element('output', 'cue-preview');
       const timingFeedback = element('p', 'preview-status');
+      const timingHelp = element('span', 'visually-hidden', t('invalidCueTime'));
+      timingHelp.id = `cue-timing-${crypto.randomUUID()}`;
       timingFeedback.setAttribute('role', 'status');
       timingFeedback.hidden = true;
       const updatePreview = () => {
@@ -710,6 +712,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       };
       const value = element('input');
       value.setAttribute('aria-label', t('value'));
+      value.setAttribute('aria-describedby', timingHelp.id);
       const configureValue = () => {
         value.type = cue.anchor.kind === 'count' ? 'number' : 'text';
         value.inputMode = cue.anchor.kind === 'count' ? 'numeric' : 'text';
@@ -798,7 +801,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       removeCue.classList.add('danger');
       refreshers.push(() => { removeCue.hidden = !(context.canEdit?.() ?? true); });
       const valueField = field(t('value'), value);
-      valueField.append(timePreview);
+      valueField.append(timePreview, timingHelp);
       row.append(field(t('source'), kind), valueField, field(t('note'), note), removeCue, cueToggles, timingFeedback);
       updatePreview();
       rows.set(cue.id, { row, note, update: updatePreview });

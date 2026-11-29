@@ -90,7 +90,7 @@ test('R17 R18 R22 held duration, percentage controls and transient errors preser
   }
   const first = edit.locator('details[data-track-id]').first();
   const title = await first.locator('.track-title').textContent();
-  await first.locator('..').getByRole('button', { name: `After ${title}`, exact: true }).click();
+  await first.locator('..').getByRole('button', { name: `Filler & fade after ${title}`, exact: true }).click();
   const gap = page.getByRole('dialog'); await gap.getByRole('combobox').first().selectOption('custom');
   await setSlider(gap.getByRole('slider', { name: 'Filler level', exact: true }), 70);
   await gap.getByRole('button', { name: 'Apply', exact: true }).click();
@@ -201,6 +201,39 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
   });
 }
 
+test('routine setup shortcuts and actions remain visible on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await demo(page);
+  const edit = page.locator('#panel-edit');
+  const actions = edit.locator('.editor-actions');
+  await expect(actions.getByRole('button', { name: 'Save', exact: true }).locator('span')).toBeVisible();
+  await openRoutineActions(page);
+  await expectMenuInsideViewport(actions.locator('.command-menu-items'));
+  await expect.poll(async () => {
+    const box = await actions.locator('.command-menu-items').boundingBox();
+    return !!box && box.y >= 0 && box.y + box.height <= 740;
+  }).toBe(true);
+  await page.keyboard.press('Escape');
+
+  const workflow = edit.locator('.routine-workflow');
+  if (!await workflow.evaluate(node => (node as HTMLDetailsElement).open)) await workflow.locator('summary').click();
+  await workflow.getByRole('button', { name: 'Edit track cues' }).click();
+  const cue = edit.locator('.track-editor').first().locator('.cue-editor textarea').first();
+  await expect(cue).toBeFocused();
+  const visibleBelowActions = async (target: Locator) => {
+    const bounds = await target.boundingBox();
+    const bar = await actions.boundingBox();
+    expect(bounds).not.toBeNull(); expect(bar).not.toBeNull();
+    expect(bounds!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(740);
+  };
+  await visibleBelowActions(cue);
+  await workflow.getByRole('button', { name: 'Review settings' }).click();
+  const heading = edit.locator('#routine-transition-section h2');
+  await expect(heading).toBeFocused();
+  await visibleBelowActions(heading);
+});
+
 function syntheticWav(seconds: number): Buffer {
   const rate = 16000, frames = rate * seconds;
   const wav = Buffer.alloc(44 + frames * 2);
@@ -283,7 +316,7 @@ test('track reorder: three-track mouse drop preserves cues, levels and audio acr
   await expect(grip).toHaveAttribute('title', `Reorder ${title}`);
   const start = (await grip.boundingBox())!;
   expect(start.width).toBeGreaterThanOrEqual(44); expect(start.height).toBeGreaterThanOrEqual(44);
-  const target = (await page.locator('details[data-track-id]').last().boundingBox())!;
+  const target = (await page.locator('.track-card[data-track-id]').last().boundingBox())!;
   const oldNode = await grip.elementHandle();
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
   await page.mouse.down();
@@ -389,7 +422,7 @@ test('track reorder: Escape, outside release and small grip clicks never change 
     await page.locator('.track-list').scrollIntoViewIfNeeded();
     const start = (await grip.boundingBox())!;
     const list = (await page.locator('.track-list').boundingBox())!;
-    const target = (await page.locator('details[data-track-id]').last().boundingBox())!;
+    const target = (await page.locator('.track-card[data-track-id]').last().boundingBox())!;
     await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
     await page.mouse.down();
     await page.mouse.move(start.x + start.width / 2,
@@ -426,7 +459,7 @@ test('track reorder: actual touch pointers work in portrait and landscape with a
       expect(await grip.evaluate(node => getComputedStyle(node).touchAction)).toBe('none');
       expect(await page.locator('.track-list').evaluate(node => getComputedStyle(node).touchAction)).toBe('auto');
       const start = (await grip.boundingBox())!;
-      const target = (await page.locator('details[data-track-id]').last().boundingBox())!;
+      const target = (await page.locator('.track-card[data-track-id]').last().boundingBox())!;
       const startY = start.y + start.height / 2;
       const targetY = target.y + target.height - 10;
       await touch('touchStart', start.x + start.width / 2, startY);
@@ -824,7 +857,7 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   await expect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
   await panel.getByRole('button', { name: 'Open Arrival revised', exact: true }).click();
   await expect(panel.getByLabel('Playlist name', { exact: true })).toHaveValue('Arrival revised');
-  await expect(panel.getByRole('slider', { name: 'Track level', exact: true }).first()).toHaveValue('75');
+  await expect(panel.getByRole('slider', { name: 'Track level', exact: true }).first()).toHaveValue(String(gainToPosition(0.75)));
   expect((await readCopies())[0]!.envelope.playlist.id).toBe(saved.envelope.playlist.id);
   expect((await savedTracks(page)).routines.find(value => value.name === 'Unsaved routine retained')!.sequence!.walkIn).toEqual(adopted);
   expect(await page.evaluate(() => (window as unknown as { playlistAudioProbe: { starts: number } }).playlistAudioProbe.starts)).toBe(0);
@@ -1031,7 +1064,7 @@ test('full class workflow uses saved references, silent practice and real audio 
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).fill('0:00.5');
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).press('Tab');
   await first.locator(':scope > summary').click();
-  await first.locator('..').getByRole('button', { name: 'After Routine A.wav', exact: true }).click();
+  await first.locator('..').getByRole('button', { name: 'Filler & fade after Routine A.wav', exact: true }).click();
   const gap = page.getByRole('dialog');
   await gap.getByRole('combobox').first().selectOption('custom');
   await gap.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
@@ -1168,7 +1201,7 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   const id = await first.getAttribute('data-track-id');
   const title = await first.locator('.track-title').textContent();
   await first.locator(':scope > summary').click();
-  await first.locator('..').getByRole('button', { name: `After ${title}`, exact: true }).click();
+  await first.locator('..').getByRole('button', { name: `Filler & fade after ${title}`, exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
   await dialog.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
@@ -1197,7 +1230,7 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(indicator).toContainText('Synthetic drums / Until Continue');
-  await page.locator(`.track-card[data-track-id="${id}"]`).getByRole('button', { name: `After ${title}`, exact: true }).click();
+  await page.locator(`.track-card[data-track-id="${id}"]`).getByRole('button', { name: `Filler & fade after ${title}`, exact: true }).click();
   await dialog.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('inherit');
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(indicator).toBeHidden();
@@ -1494,7 +1527,9 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   await setSlider(page.getByRole('slider', { name: 'Filler level', exact: true }), Number('0.5') * 100);
   await page.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('timed');
   await page.getByRole('spinbutton', { name: 'Filler duration (seconds)', exact: true }).fill('2');
-  await page.getByRole('group', { name: 'Between tracks', exact: true }).getByRole('spinbutton', { name: 'Crossfade (seconds)', exact: true }).fill('0');
+  const transitions = page.locator('#routine-transition-section');
+  await transitions.getByRole('combobox', { name: 'Crossfade style', exact: true }).selectOption('fixed');
+  await transitions.getByRole('spinbutton', { name: 'Crossfade (seconds)', exact: true }).fill('0');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.notice [role="status"]')).toHaveText('Routine saved locally.');
   await page.getByRole('tab', { name: 'Teach', exact: true }).click();
@@ -1662,7 +1697,7 @@ test('downloads selected Excel columns and an offline PDF workout packet', async
   expect(text).toContain(note); expect(text).not.toContain('Synthetic drum practice');
   expect(text).not.toContain('Two-song practice'); expect(text).not.toContain('Filler level');
   await page.getByRole('button', { name: 'Export PDF packet', exact: true }).click();
-  await expect(page.getByRole('dialog').getByRole('checkbox', { checked: true })).toHaveCount(1);
+  await expect(page.getByRole('dialog').locator('.export-column-group').getByRole('checkbox', { checked: true })).toHaveCount(1);
   await page.getByRole('textbox', { name: 'Filename', exact: true }).fill('selected-notes.pdf');
   for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
@@ -1758,7 +1793,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
     const foreground = luminance(style.color), background = luminance(style.backgroundColor);
     return { ratio: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
       tinted: style.backgroundColor !== getComputedStyle(document.body).backgroundColor,
-      border: getComputedStyle(node.parentElement!).borderInlineStartWidth };
+      border: getComputedStyle(node.closest('.track-card')!).borderInlineStartWidth };
   });
   expect(contrast.ratio).toBeGreaterThanOrEqual(4.5); expect(contrast.tinted).toBe(true); expect(contrast.border).toBe('3px');
   expect(errors).toEqual([]);

@@ -1049,6 +1049,9 @@ const localDelete = iconButton(t('localDelete'), Trash2, deleteSelectedLocalRout
 const moreMenu = actionMenu(t('moreActions'), Ellipsis);
 const routineOverflow = moreMenu.element;
 const overflowActions = moreMenu.commands;
+routineOverflow.addEventListener('toggle', () => {
+  if (routineOverflow.open) overflowActions.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
 const shareOptions = element('div', 'segmented');
 const shareButtons = new Map<string, HTMLButtonElement>();
 for (const mode of ['create', 'replace'] as const) {
@@ -1144,21 +1147,29 @@ const workflowStep = (label: string, action: string, callback: () => void) => {
   workflowSteps.append(row);
   return { row, title, status, button };
 };
+const focusWorkflowTarget = (target: HTMLElement | null) => {
+  if (!target) return;
+  target.scrollIntoView({ block: 'center', inline: 'nearest' });
+  target.focus({ preventScroll: true });
+};
 const workflowMusic = workflowStep(t('workflowMusic'), t('workflowAddMusic'), () => {
   if (routineWorkflowBusy()) return;
   addTrackMenu.element.open = true;
   const firstAction = addTrackMenu.commands.querySelector<HTMLButtonElement>('button:not(:disabled)');
-  (firstAction ?? addTrackMenu.trigger).focus({ preventScroll: true });
+  focusWorkflowTarget(firstAction ?? addTrackMenu.trigger);
 });
 const workflowCues = workflowStep(t('workflowCues'), t('workflowAddCues'), () => {
   if (routineWorkflowBusy()) return;
   const firstTrack = editor.querySelector<HTMLDetailsElement>('.track-editor');
   if (!firstTrack) return;
   firstTrack.open = true;
-  firstTrack.querySelector<HTMLButtonElement>('.cue-editor > .button')?.focus({ preventScroll: true });
+  focusWorkflowTarget(firstTrack.querySelector<HTMLElement>('.cue-editor textarea, .cue-editor > .button'));
 });
 const workflowTransitions = workflowStep(t('workflowTransitions'), t('workflowReviewTransitions'), () => {
-  editor.querySelector<HTMLElement>('#routine-transition-section')?.focus({ preventScroll: true });
+  const section = editor.querySelector<HTMLElement>('#routine-transition-section');
+  const heading = section?.querySelector<HTMLElement>('h2');
+  if (heading) heading.tabIndex = -1;
+  focusWorkflowTarget(heading ?? section);
 });
 const workflowSave = workflowStep(t('workflowSave'), t('workflowSave'), () => save.click());
 const workflowPrepare = workflowStep(t('workflowPrepare'), t('prepareForClass'), () => selectTab('teach'));
@@ -1386,7 +1397,8 @@ function renderRoutineLibrary(): void {
   const values = [...new Map(matches.map(row => [`${key(row)}:${row.source}:${row.value.published}`, row])).values()];
   values.sort((first, second) => Number(libraryFavorites.has(key(second))) - Number(libraryFavorites.has(key(first)))
     || first.value.name.localeCompare(second.value.name));
-  if (!values.length) routineRows.append(element('p', 'chooser-empty', t('noRoutineMatches')));
+  if (!values.length) routineRows.append(element('p', 'chooser-empty',
+    t(!entries.length && !query && !playerRole ? 'noRoutinesYet' : 'noRoutineMatches')));
   for (const rowValue of values) {
     const { value, source, copy, legacy } = rowValue;
     const row = element('div', 'routine-library-row');
