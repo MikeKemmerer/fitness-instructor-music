@@ -5206,6 +5206,27 @@ describe('production-only service worker shell', () => {
     },
   );
 
+  it('reports its own injected build to the page without activating or changing caches', async () => {
+    const shell = worker(manifest, {}, 'self.REHEARSAL_BUILD_ID = "2026-11-29T09:18:10.439Z";');
+    const message = { type: 'GET_APP_BUILD' };
+    for (const client of [null, { type: 'worker', url: origin }, { type: 'window', url: 'https://evil.example/' }, { type: 'window', url: '' }]) {
+      expect(shell.retire(client, message).reply).not.toHaveBeenCalled();
+    }
+    const request = shell.retire({ type: 'window', id: 'app', url: origin }, message);
+    expect(request.reply).toHaveBeenCalledExactlyOnceWith({ buildId: '2026-11-29T09:18:10.439Z' });
+    expect(shell.skipWaiting).not.toHaveBeenCalled();
+    expect(shell.open).not.toHaveBeenCalled();
+    expect(shell.deleteCache).not.toHaveBeenCalled();
+    await shell.retire().pending;
+    expect(shell.retire({ type: 'window', id: 'app', url: origin }, message).reply).not.toHaveBeenCalled();
+  });
+
+  it('explicitly reports an unknown build from an unstamped worker', () => {
+    const shell = worker();
+    const request = shell.retire({ type: 'window', id: 'app', url: origin }, { type: 'GET_APP_BUILD' });
+    expect(request.reply).toHaveBeenCalledExactlyOnceWith({ buildId: null });
+  });
+
   it('activates a waiting update only when a same-origin window explicitly asks', async () => {
     const shell = worker();
     await shell.install();

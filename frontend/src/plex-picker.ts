@@ -28,9 +28,15 @@ export function createPlexPicker(context: {
   owner(): string;
   author(): boolean;
   available(): boolean;
+  identity?(): string;
   remaining(): number;
   store(file: File, signal: AbortSignal): Promise<Track>;
-  added(tracks: Track[], failures: string[], playlist?: string): void;
+  added(tracks: Track[], failures: string[], playlist: string | undefined, signal: AbortSignal): void | Promise<void>;
+  beforePlaylistImport?(name: string, signal: AbortSignal): Promise<string | null>;
+  playlistsOnly?: boolean;
+  requireCompletePlaylist?: boolean;
+  closed?(): void;
+  importError?(error: unknown): string;
   keepFadeProfile?(trackId: string, profile: FadeProfile): Promise<void>;
   beforePreview?(): void;
   restoreFocus?(): void;
@@ -107,6 +113,7 @@ export function createPlexPicker(context: {
   function open(mode: 'search' | 'playlists' | 'account'): void {
     if (disposed || dialog || !context.author() || (mode !== 'account' && !context.available())) return;
     const owner = context.owner();
+    const identity = context.identity?.();
     const root = element('dialog', 'audio-library-dialog plex-dialog'); dialog = root;
     root.setAttribute('aria-label', t('plexTitle'));
     const back = iconButton(t('plexBack'), ArrowLeft, () => goBack());
@@ -144,7 +151,9 @@ export function createPlexPicker(context: {
     let previewKey = '';
     let accountToken = '';
 
-    const current = () => { if (disposed || dialog !== root || owner !== context.owner()) throw new Error('plex_cancelled'); };
+    const current = () => {
+      if (disposed || dialog !== root || owner !== context.owner() || identity !== context.identity?.() || !context.author()) throw new Error('plex_cancelled');
+    };
     const stopPreview = () => { previewKey = ''; audio.pause(); audio.removeAttribute('src'); audio.load?.(); };
     audio.addEventListener('ended', () => { stopPreview(); render(); });
     audio.addEventListener('error', () => { if (previewKey) { stopPreview(); error.show(t('plexErrorUnavailable')); render(); } });
@@ -153,6 +162,7 @@ export function createPlexPicker(context: {
       if (dialog !== root) return;
       dialog = null; clearTimeout(searchTimer); searchController?.abort(); work?.abort(); stopPreview();
       error.dispose(); root.close(); root.remove(); dismiss = undefined;
+      context.closed?.();
       if (!disposed) { if (context.restoreFocus) context.restoreFocus(); else command.focus(); }
     };
 
@@ -163,7 +173,8 @@ export function createPlexPicker(context: {
       catch (reason) {
         if (dialog !== root || active.signal.aborted) return;
         if (reason instanceof Error && reason.message === 'plex_signin_required') { await forget(); history.length = 0; view = { name: 'connect' }; }
-        error.show(plexErrorMessage(reason));
+        error.show(reason instanceof Error && reason.message.startsWith('plex_') ? plexErrorMessage(reason)
+          : context.importError?.(reason) ?? plexErrorMessage(reason));
       } finally {
         if (work === active) work = null;
         busy = false; progress = '';
@@ -347,7 +358,7 @@ export function createPlexPicker(context: {
           element('span', '', session.user.title));
         userChip.title = t('plexUserChip', { name: session.user.title }); userChip.setAttribute('aria-label', userChip.title);
       }
-      tabs.hidden = !connected || view.name === 'artist' || view.name === 'playlist';
+      tabs.hidden = context.playlistsOnly === true || !connected || view.name === 'artist' || view.name === 'playlist';
       songsTab.setAttribute('aria-pressed', String(view.name === 'search'));
       playlistsTab.setAttribute('aria-pressed', String(view.name === 'playlists'));
       searchBox.hidden = !connected || view.name !== 'search';
@@ -458,10 +469,15 @@ export function createPlexPicker(context: {
     }
 
     async function addSelected(): Promise<void> {
-      const playlist = view.name === 'playlist' ? view.playlist.title : undefined;
+      let playlist = view.name === 'playlist' ? view.playlist.title : undefined;
       await run(async signal => {
         stopPreview();
         if (!selected.size || selected.size > context.remaining() || !context.available()) throw new Error('plex_cancelled');
+        if (playlist && context.beforePlaylistImport) {
+          const name = await context.beforePlaylistImport(playlist, signal); current();
+          if (name === null || signal.aborted) return;
+          playlist = name;
+        }
         const active = await serverLink(signal); current();
         const tracks: Track[] = [];
         const failures: string[] = [];
@@ -484,8 +500,14 @@ export function createPlexPicker(context: {
             failures.push(`${item.title}: ${reason instanceof Error && reason.message.startsWith('plex_') ? plexErrorMessage(reason) : reason instanceof Error ? reason.message : String(reason)}`);
           }
         }
+        if (playlist && context.requireCompletePlaylist && failures.length) {
+          error.show(`${t('plexIncompletePlaylist')}\n${failures.join('\n')}`);
+          return;
+        }
+        current();
+        if (signal.aborted) return;
+        await context.added(tracks, failures, playlist, signal);
         selected.clear();
-        context.added(tracks, failures, playlist);
         setTimeout(() => dismiss?.(), 0);
       });
     }

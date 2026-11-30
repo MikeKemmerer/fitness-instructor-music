@@ -660,11 +660,13 @@ test('song preview captures cues, sorts committed times, and retains locked beep
   await row.getByLabel('Value', { exact: true }).fill('35');
   await row.getByLabel('Value', { exact: true }).press('Tab');
   await expect(song.locator('.cue-row').last()).toHaveAttribute('data-cue-id', cueId!);
+  await page.locator('.beep-details > summary').click();
   await page.getByRole('spinbutton', { name: 'Single warning (seconds remaining)', exact: true }).fill('5');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(page.locator(`[data-cue-id="${cueId}"]`).getByLabel('Beep at cue')).toBeChecked();
+  await page.locator('.beep-details > summary').click();
   await expect(page.getByRole('spinbutton', { name: 'Single warning (seconds remaining)', exact: true })).toHaveValue('5');
   await openRoutineActions(page);
   await page.getByRole('button', { name: 'Save and lock', exact: true }).click();

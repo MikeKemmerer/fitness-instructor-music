@@ -27,7 +27,9 @@ import { startApplication } from '../frontend/src/bootstrap';
 import { formatCueTime, parseCueTime } from '../frontend/src/cue-time';
 import { createClassPanel } from '../frontend/src/class-panel';
 import { createPlaylistEditor } from '../frontend/src/playlist-editor';
+import { createPlaylistLinks } from '../frontend/src/playlist-links';
 import { createClassComposition } from '../frontend/src/class-composition';
+import { chooseImportName } from '../frontend/src/import-name';
 import { createRecoveryPanel } from '../frontend/src/draft-protection';
 import type { ClassSetup, CloudMusicPlaylist, MusicPlaylist, PreparedClass, RevisionReference } from '../shared/class-plan';
 import type { PlaylistWorkingCopy, ActivePlaylistSelection } from '../frontend/src/offline';
@@ -126,6 +128,7 @@ describe('cue time text', () => {
 });
 
 const mocks = vi.hoisted(() => ({
+  plexContexts: [] as Array<Parameters<typeof import('../frontend/src/plex-picker').createPlexPicker>[0]>,
   getRoutineWorkingCopy: vi.fn(), listRoutineWorkingCopies: vi.fn(async (): Promise<RoutineWorkingCopy[]> => []), saveRoutineWorkingCopy: vi.fn(), acknowledgeRoutineWorkingCopy: vi.fn(), clearActiveRoutine: vi.fn(),
   recordRoutineSyncAttempt: vi.fn(), reconcileRoutineWorkingCopy: vi.fn<(envelope: CloudRoutine) => Promise<RoutineWorkingCopy | null>>(async () => null), deleteRoutineWorkingCopy: vi.fn(),
   listCloudRoutines: vi.fn(async (): Promise<Routine[]> => []), listRoutinePublications: vi.fn(async (): Promise<Routine[]> => []),
@@ -254,8 +257,9 @@ class TestElement extends EventTarget {
 }
 
 function stubDocument() {
+  const html = new TestElement('html'); const body = new TestElement('body'); html.append(body);
   const owner = Object.assign(new EventTarget(), {
-    documentElement: new TestElement('html'), activeElement: null as TestElement | null,
+    documentElement: html, body, activeElement: null as TestElement | null,
     fullscreenElement: null as TestElement | null,
     querySelector: () => new TestElement('div'),
     createElement: (tag: string) => new TestElement(tag),
@@ -280,6 +284,13 @@ vi.mock('../frontend/src/ui', async original => ({
   setButtonIcon: vi.fn(),
 }));
 vi.mock('../frontend/src/offline', () => mocks);
+vi.mock('../frontend/src/plex-picker', () => ({
+  createPlexPicker: (context: Parameters<typeof import('../frontend/src/plex-picker').createPlexPicker>[0]) => {
+    mocks.plexContexts.push(context);
+    return { element: new TestElement('button'), settings: new TestElement('section'), openPlaylists: vi.fn(), sync: vi.fn(),
+      leave: () => context.closed?.(), dispose: () => context.closed?.() };
+  },
+}));
 vi.mock('../frontend/src/playlist-save', async original => ({
   ...await original<typeof import('../frontend/src/playlist-save')>(),
   createPlaylistSave: () => ({ snapshot: mocks.playlistSnapshot, sync: mocks.playlistSync }),
@@ -315,6 +326,52 @@ function pointer(target: TestElement, type: string, clientX: number, pointerId =
 function key(target: EventTarget, value: string, shiftKey = false): void {
   target.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: value, shiftKey }));
 }
+
+describe('Plex import names', () => {
+  beforeEach(() => { nodes.length = 0; stubDocument(); });
+  afterEach(() => vi.unstubAllGlobals());
+  const candidate = { id: 'local:arrival', name: 'Arrival', description: 'On this device', replaceable: true };
+  const modal = () => (document.body as unknown as TestElement).querySelector('.import-name-dialog')!;
+  const button = (label: string) => modal().querySelectorAll('button').find(value => value.title === label)!;
+
+  it('requires a different routine name and never offers replacement, including case and surrounding spaces', async () => {
+    const result = chooseImportName('routine', ' arrival ', [candidate], document.body, new AbortController().signal);
+    expect(button(t('plexReplacePlaylist')).hidden).toBe(true);
+    expect(button(t('plexImportNew')).disabled).toBe(true);
+    modal().querySelector('form')!.dispatchEvent(new Event('submit'));
+    expect(modal().open).toBe(true);
+    const input = modal().querySelector('input')!; input.value = 'Arrival Tuesday'; input.dispatchEvent(new Event('input'));
+    modal().querySelector('form')!.dispatchEvent(new Event('submit'));
+    await expect(result).resolves.toEqual({ name: 'Arrival Tuesday' });
+  });
+
+  it('requires explicit playlist replacement and leaves ambiguous matches unselected', async () => {
+    const result = chooseImportName('playlist', 'Arrival', [candidate, { ...candidate, id: 'household:arrival', description: 'Household' }],
+      document.body, new AbortController().signal);
+    expect(button(t('plexReplacePlaylist')).disabled).toBe(true);
+    const select = modal().querySelector('select')!; select.value = 'household:arrival'; select.dispatchEvent(new Event('change'));
+    button(t('plexReplacePlaylist')).click();
+    await expect(result).resolves.toEqual({ name: 'Arrival', replaceId: 'household:arrival' });
+  });
+
+  it.each(['cancel', 'abort', 'close'])('does not select a replacement on %s', async action => {
+    const controller = new AbortController();
+    const result = chooseImportName('playlist', 'Arrival', [candidate], document.body, controller.signal);
+    if (action === 'cancel') button(t('cancel')).click();
+    else if (action === 'abort') controller.abort();
+    else modal().dispatchEvent(new Event('close'));
+    await expect(result).resolves.toBeNull();
+    expect((document.body as unknown as TestElement).querySelector('dialog')).toBeNull();
+  });
+
+  it('does not replace a locked or published name but accepts a distinct new name without a dialog', async () => {
+    const controller = new AbortController();
+    const result = chooseImportName('playlist', 'Arrival', [{ ...candidate, replaceable: false }], document.body, controller.signal);
+    expect(button(t('plexReplacePlaylist')).hidden).toBe(true); controller.abort(); await result;
+    await expect(chooseImportName('playlist', 'Departure', [candidate], document.body, controller.signal)).resolves.toBeNull();
+    await expect(chooseImportName('playlist', 'Departure', [candidate], document.body, new AbortController().signal)).resolves.toEqual({ name: 'Departure' });
+  });
+});
 
 describe('unified routine controls', () => {
   beforeEach(() => { stubDocument(); vi.stubGlobal('window', new EventTarget()); });
@@ -1707,14 +1764,18 @@ describe('editor committed controls', () => {
     viewer.session.dispose();
   });
 
-  it('shows active custom filler immediately after its collapsed track and distinguishes dormant or disabled rules', async () => {
+  it('keeps filler and fade controls inside expanded track details and distinguishes dormant or disabled rules', async () => {
     const { routine, track, session, host, preview, changed, button } = await setup();
     routine.tracks.push({ ...structuredClone(track), id: 'next-song', title: 'Next song' });
     const status = host.querySelectorAll('.after-track-status')[0]!;
     const details = host.querySelectorAll('.track-editor')[0]!;
     const card = details.parentNode!;
+    const controls = host.querySelectorAll('.after-track-controls')[0]!;
     details.open = false;
     expect(details.children[0]!.children).not.toContain(button(t('afterTrack', { name: track.title })));
+    expect(details.contains(controls)).toBe(true);
+    expect(controls.contains(button(t('afterTrack', { name: track.title })))).toBe(true);
+    expect(details.children[0]!.querySelectorAll('.track-duration')[0]!.textContent).toBe('0:30');
     expect(card.classList.contains('track-card')).toBe(true);
     session.syncAvailability(); expect(status.hidden).toBe(true);
     track.after = { mode: 'custom', filler: { mode: 'hold', sound: 'drums', bpm: 100, seconds: 0, gain: 0.5 }, crossfade: 2 };
@@ -1724,8 +1785,8 @@ describe('editor committed controls', () => {
     expect(status.children[1]!.textContent).toContain(t('drums'));
     expect(status.children[1]!.textContent).toContain(t('openHold'));
     expect(card.children[0]).toBe(details);
-    expect(card.children[1]!.classList.contains('after-track-controls')).toBe(true);
-    expect(card.children[1]!.children[1]).toBe(status);
+    expect(card.children).toHaveLength(1);
+    expect(controls.children[1]).toBe(status);
     expect(button(t('afterTrack', { name: track.title })).attributes.get('aria-describedby')).toBe(`after-track-${track.id}`);
     routine.locked = true; session.syncAvailability();
     expect(status.hidden).toBe(false); expect(button(t('afterTrack', { name: track.title })).disabled).toBe(true);
@@ -1740,6 +1801,33 @@ describe('editor committed controls', () => {
     expect(status.children[0]!.textContent).toBe(t('customGapDisabled', { name: track.title }));
     delete track.after; session.syncAvailability(); expect(status.hidden).toBe(true);
     expect(changed).not.toHaveBeenCalled(); expect(preview.playFiller).not.toHaveBeenCalled(); session.dispose();
+  });
+
+  it('collapses cue-beep settings without changing values and retains the disclosure on rerender', async () => {
+    const { routine, host, session, input, changed, preview, detectBpm } = await setup();
+    const details = host.querySelectorAll('.beep-details')[0]!;
+    expect(details.open).toBe(false);
+    expect(details.children[0]!.tag).toBe('summary');
+    expect(details.children[0]!.textContent).toContain(t('beepCountdownSummary', { time: '0:10' }));
+    details.open = true;
+    input(t('beepEvery')).value = '30';
+    input(t('beepEvery')).dispatchEvent(new Event('input'));
+    session.syncAvailability();
+    expect(details.children[0]!.textContent).toContain(t('beepRepeatSummary', { time: '0:30' }));
+    const edits = changed.mock.calls.length;
+    details.open = false;
+    details.dispatchEvent(new Event('toggle'));
+    expect(routine.beepEvery).toBe(30);
+    expect(routine.beepRemaining).toBe(10);
+    expect(changed).toHaveBeenCalledTimes(edits);
+    details.open = true;
+    session.dispose();
+    const actual = await vi.importActual<typeof import('../frontend/src/editor')>('../frontend/src/editor');
+    const restored = actual.renderEditor(host as unknown as HTMLElement, routine, changed,
+      { preview, detectBpm, isBusy: () => false, isCurrent: () => true });
+    expect(host.querySelectorAll('.beep-details')[0]!.open).toBe(true);
+    expect(input(t('beepEvery')).value).toBe('30');
+    restored.dispose();
   });
 
   it('retains invalid text and last valid seconds, marks the draft invalid, and accepts fractional timestamp correction', async () => {
@@ -2575,41 +2663,103 @@ describe('offline shell status', () => {
     expect(status).toHaveBeenLastCalledWith('failed');
   });
 
-  const updateWorker = (state: string) => Object.assign(new EventTarget(), { state, postMessage: vi.fn() });
-  const setState = (worker: ReturnType<typeof updateWorker>, state: string) => {
+  const currentBuild = '2026-11-29T06:30:34.660Z';
+  const latestBuild = '2026-11-29T09:18:10.439Z';
+  const updateWorker = (state: ServiceWorkerState, buildId = currentBuild) => Object.assign(new EventTarget(), {
+    state,
+    postMessage: vi.fn((message: unknown, transfer: Transferable[] = []) => {
+      if (typeof message !== 'object' || message === null || !('type' in message) || message.type !== 'GET_APP_BUILD') return;
+      const port = transfer[0];
+      if (port instanceof MessagePort) port.postMessage({ buildId });
+    }),
+  });
+  const setState = (worker: ReturnType<typeof updateWorker>, state: ServiceWorkerState) => {
     worker.state = state; worker.dispatchEvent(new Event('statechange'));
   };
 
   it('checks for an update, waits for it to finish downloading and reports whether one is ready', async () => {
     const installing = updateWorker('installing');
-    const registration = { installing: null as unknown, waiting: null as unknown,
-      update: vi.fn(async () => { registration.installing = installing; }) };
+    const registration = Object.assign(new EventTarget(), { installing: null as unknown, waiting: null as unknown,
+      active: updateWorker('activated'),
+      update: vi.fn(async () => { registration.installing = installing; }) });
     const workers = { getRegistration: vi.fn(async () => registration as unknown as ServiceWorkerRegistration) };
-    const checking = checkForAppUpdate(workers);
+    const checking = checkForAppUpdate(workers, currentBuild);
     await vi.waitFor(() => expect(registration.update).toHaveBeenCalledOnce());
     registration.waiting = installing;
     setState(installing, 'installed');
-    expect(await checking).toBe(true);
+    expect(await checking).toBe('waiting');
+    registration.update.mockImplementation(async () => {});
     registration.installing = null; registration.waiting = null;
-    expect(await checkForAppUpdate(workers)).toBe(false);
+    expect(await checkForAppUpdate(workers, currentBuild)).toBe('current');
     registration.update.mockRejectedValueOnce(new Error('offline'));
-    await expect(checkForAppUpdate(workers)).rejects.toThrow('offline');
-    await expect(checkForAppUpdate({ getRegistration: async () => undefined })).rejects.toThrow('update_unavailable');
+    await expect(checkForAppUpdate(workers, currentBuild)).rejects.toThrow('offline');
+    await expect(checkForAppUpdate({ getRegistration: async () => undefined }, currentBuild)).rejects.toThrow('update_unavailable');
+  });
+
+  it('offers a reload when a resumed page is older than the already-active worker', async () => {
+    const active = updateWorker('activated', latestBuild);
+    const registration = Object.assign(new EventTarget(), {
+      active, installing: null, waiting: null, update: vi.fn(async () => {}),
+    });
+    const workers = { getRegistration: async () => registration as unknown as ServiceWorkerRegistration };
+    expect(await checkForAppUpdate(workers, currentBuild)).toBe('reload');
+    await expect(activateAppUpdate(workers, currentBuild)).resolves.toBeUndefined();
+    expect(active.postMessage).not.toHaveBeenCalledWith({ type: 'ACTIVATE_UPDATE' });
+    await expect(activateAppUpdate(workers, latestBuild)).rejects.toThrow('update_unavailable');
+  });
+
+  it('reports installation failure even when the worker disappears before update resolves', async () => {
+    const installing = updateWorker('installing');
+    const registration = Object.assign(new EventTarget(), {
+      active: updateWorker('activated'), installing: null as unknown, waiting: null,
+      update: vi.fn(async () => {
+        registration.installing = installing;
+        registration.dispatchEvent(new Event('updatefound'));
+        setState(installing, 'redundant');
+        registration.installing = null;
+      }),
+    });
+    const removed = vi.spyOn(registration, 'removeEventListener');
+    await expect(checkForAppUpdate({
+      getRegistration: async () => registration as unknown as ServiceWorkerRegistration,
+    }, currentBuild)).rejects.toThrow('update_failed');
+    expect(removed).toHaveBeenCalledWith('updatefound', expect.any(Function));
+  });
+
+  it('reports a stalled download instead of claiming the running page is current', async () => {
+    const registration = Object.assign(new EventTarget(), {
+      active: updateWorker('activated'), installing: updateWorker('installing'), waiting: null,
+      update: vi.fn(async () => {}),
+    });
+    await expect(checkForAppUpdate({
+      getRegistration: async () => registration as unknown as ServiceWorkerRegistration,
+    }, currentBuild, 10)).rejects.toThrow('update_timeout');
+  });
+
+  it('does not claim the latest version when the active worker cannot confirm its build', async () => {
+    const active = updateWorker('activated', '');
+    const registration = Object.assign(new EventTarget(), {
+      active, installing: null, waiting: null, update: vi.fn(async () => {}),
+    });
+    const workers = { getRegistration: async () => registration as unknown as ServiceWorkerRegistration };
+    await expect(checkForAppUpdate(workers, currentBuild, 50)).rejects.toThrow('update_unavailable');
+    active.postMessage.mockImplementation(() => {});
+    await expect(checkForAppUpdate(workers, currentBuild, 10)).rejects.toThrow('update_timeout');
   });
 
   it('asks only the waiting worker to activate and fails if it becomes redundant', async () => {
     const waiting = updateWorker('installed');
     const workers = { getRegistration: vi.fn(async () => ({ waiting }) as unknown as ServiceWorkerRegistration) };
-    const activating = activateAppUpdate(workers);
+    const activating = activateAppUpdate(workers, currentBuild);
     await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'ACTIVATE_UPDATE' }));
     setState(waiting, 'activating'); setState(waiting, 'activated');
     await expect(activating).resolves.toBeUndefined();
     const broken = updateWorker('installed');
-    const failing = activateAppUpdate({ getRegistration: async () => ({ waiting: broken }) as unknown as ServiceWorkerRegistration });
+    const failing = activateAppUpdate({ getRegistration: async () => ({ waiting: broken }) as unknown as ServiceWorkerRegistration }, currentBuild);
     await vi.waitFor(() => expect(broken.postMessage).toHaveBeenCalled());
     setState(broken, 'redundant');
     await expect(failing).rejects.toThrow('update_failed');
-    await expect(activateAppUpdate({ getRegistration: async () => ({ waiting: null }) as unknown as ServiceWorkerRegistration }))
+    await expect(activateAppUpdate({ getRegistration: async () => ({ waiting: null }) as unknown as ServiceWorkerRegistration }, currentBuild))
       .rejects.toThrow('update_unavailable');
   });
 });
@@ -2825,6 +2975,7 @@ describe('inline class sequence', () => {
     vi.resetAllMocks(); nodes.length = 0; stubDocument(); vi.stubGlobal('window', new EventTarget());
     vi.stubGlobal('confirm', vi.fn(() => true));
     mocks.listMusicPlaylists.mockResolvedValue([]);
+    mocks.listPlaylistWorkingCopies.mockResolvedValue([]);
   });
   afterEach(() => vi.unstubAllGlobals());
   function harness(initial: ClassSetup | null = null) {
@@ -2921,6 +3072,58 @@ describe('inline class sequence', () => {
   });
 });
 
+describe('linked playlist refresh', () => {
+  const song = (id: string): Track => ({ id, title: id, duration: 30, firstBeat: 0, bodyArea: '', cues: [] });
+  const playlist = (): MusicPlaylist => ({
+    schemaVersion: 2, id: 'arrival', name: 'Arrival', revision: 2,
+    locked: false, published: false, tracks: [song('replacement')],
+  });
+  const routine = (): Routine => {
+    const value = newRoutine();
+    value.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [song('original')],
+      source: { id: 'arrival', revision: 1, published: false, location: 'local' } } };
+    return value;
+  };
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.getPlaylistWorkingCopy.mockResolvedValue(null);
+    mocks.getMusicPlaylist.mockResolvedValue(playlist());
+    mocks.getTrackBlob.mockResolvedValue(new Blob(['synthetic'], { type: 'audio/wav' }));
+    mocks.cacheCloudTrack.mockResolvedValue(undefined);
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('updates an editable routine using fresh track IDs without changing the saved input', async () => {
+    const original = routine();
+    const result = await createPlaylistLinks(false).refresh(original, {}, {}, () => {});
+    expect(result.changed).toBe(true);
+    expect(result.updated).toEqual(['Arrival']);
+    expect(result.routine.sequence?.walkIn?.source).toMatchObject({ id: 'arrival', revision: 2, location: 'local' });
+    expect(result.routine.sequence?.walkIn?.tracks[0]).toMatchObject({ title: 'replacement', cues: [] });
+    expect(result.routine.sequence?.walkIn?.tracks[0]?.id).not.toBe('replacement');
+    expect(original.sequence?.walkIn?.tracks[0]?.id).toBe('original');
+    expect(mocks.cacheCloudTrack).toHaveBeenCalledOnce();
+  });
+
+  it.each(['locked', 'published'] as const)('leaves a %s routine unchanged without reading the playlist', async flag => {
+    const original = routine();
+    original[flag] = true;
+    const result = await createPlaylistLinks(false).refresh(original, {}, {}, () => {});
+    expect(result.changed).toBe(false);
+    expect(result.routine).toEqual(original);
+    expect(mocks.getMusicPlaylist).not.toHaveBeenCalled();
+  });
+
+  it('retains the original playlist and reports unavailable audio', async () => {
+    const original = routine();
+    mocks.getTrackBlob.mockResolvedValue(undefined);
+    const result = await createPlaylistLinks(false).refresh(original, {}, {}, () => {});
+    expect(result.changed).toBe(false);
+    expect(result.routine).toEqual(original);
+    expect(result.warnings[0]?.error).toMatchObject({ message: 'missing_audio' });
+  });
+});
+
 describe('dedicated playlist workspace', () => {
   let saved: Map<string, PlaylistWorkingCopy>;
   let local: Map<string, MusicPlaylist>;
@@ -2929,7 +3132,7 @@ describe('dedicated playlist workspace', () => {
   const mix = (id: string, name = id): MusicPlaylist => ({ schemaVersion: 2, id, name, revision: 1, locked: false, published: false, tracks: [] });
   const song = (id: string): Track => ({ id, title: id, duration: 30, firstBeat: 0, bodyArea: '', cues: [], bpm: 100, gain: 1.4 });
   beforeEach(() => {
-    vi.resetAllMocks(); nodes.length = 0; stubDocument(); vi.stubGlobal('window', new EventTarget());
+    vi.resetAllMocks(); mocks.plexContexts.length = 0; nodes.length = 0; stubDocument(); vi.stubGlobal('window', new EventTarget());
     vi.stubGlobal('navigator', { onLine: false }); vi.stubGlobal('confirm', vi.fn(() => true));
     saved = new Map(); local = new Map(); selection = null;
     mocks.preview.getState.mockReturnValue({ kind: 'idle', trackId: null, playing: false, loading: false, elapsed: 0, duration: 0, error: null });
@@ -2970,6 +3173,51 @@ describe('dedicated playlist workspace', () => {
     const modal = () => root.querySelectorAll('dialog').find(node => node.open && !node.classList.contains('playlist-chooser'))!;
     return { session, root, button, input, changeName, settled, modal, routine, message, working, block: (value: boolean) => { externalBusy = value; session.sync(); } };
   }
+  it('saves a Plex playlist immediately without changing the routine or uploading in standalone mode', async () => {
+    const fixture = await harness(); const original = structuredClone(fixture.routine);
+    const result = fixture.session.importPlex();
+    const plex = mocks.plexContexts.at(-1)!; const signal = new AbortController().signal;
+    expect(await plex.beforePlaylistImport!('Arrival', signal)).toBe('Arrival');
+    await plex.added([song('new-song')], [], 'Arrival', signal);
+    const imported = await result;
+    expect(imported?.envelope.playlist).toMatchObject({ name: 'Arrival', tracks: [{ id: 'new-song' }] });
+    expect(fixture.input().value).toBe('Arrival'); expect(fixture.session.hasUnsaved()).toBe(false);
+    expect(mocks.savePlaylistWorkingCopy).toHaveBeenCalledExactlyOnceWith(expect.anything(),
+      { expectedLocalVersion: null, cloud: false, cloudBaseRevision: null });
+    expect(mocks.playlistSync).not.toHaveBeenCalled(); expect(fixture.routine).toEqual(original);
+    expect(mocks.saveRoutineWorkingCopy).not.toHaveBeenCalled();
+  });
+  it.each(['replace', 'cancel', 'conflict', 'abort'])('protects an existing saved playlist during Plex %s', async action => {
+    const value = mix('arrival', 'Arrival'); value.tracks = [song('old-song')];
+    const record: PlaylistWorkingCopy = { envelope: { playlist: value, media: {} }, localVersion: 7, cloudBaseRevision: null, pendingCloud: false, savedAt: 123 };
+    saved.set(value.id, structuredClone(record)); local.set(value.id, structuredClone(value));
+    const fixture = await harness(); const result = fixture.session.importPlex();
+    const plex = mocks.plexContexts.at(-1)!; const controller = new AbortController();
+    const naming = plex.beforePlaylistImport!('Arrival', controller.signal);
+    const modal = () => (document.body as unknown as TestElement).querySelector('.import-name-dialog');
+    await vi.waitFor(() => expect(modal()).not.toBeNull());
+    modal()!.querySelectorAll('button').find(button => button.title === t(action === 'cancel' ? 'cancel' : 'plexReplacePlaylist'))!.click();
+    expect(await naming).toBe(action === 'cancel' ? null : 'Arrival');
+    if (action === 'conflict') local.set(value.id, { ...value, revision: 2 });
+    if (action === 'abort') controller.abort();
+    if (action === 'replace') {
+      await plex.added([song('replacement')], [], 'Arrival', controller.signal);
+      expect((await result)?.envelope.playlist.id).toBe('arrival');
+      expect(saved.get(value.id)!.envelope.playlist.tracks[0]!.id).toBe('replacement');
+      expect(mocks.savePlaylistWorkingCopy.mock.calls[0]![1].expectedLocalVersion).toBe(7);
+    } else {
+      if (action !== 'cancel') await expect(plex.added([song('replacement')], [], 'Arrival', controller.signal)).rejects.toThrow(action === 'abort' ? 'cloud_cancelled' : 'playlist_conflict');
+      plex.closed!(); await expect(result).resolves.toBeNull();
+      expect(saved.get(value.id)).toEqual(record); expect(mocks.savePlaylistWorkingCopy).not.toHaveBeenCalled();
+    }
+  });
+  it('preserves unsaved playlist work instead of replacing it through a routine import', async () => {
+    const fixture = await harness(); fixture.button(t('newPlaylist')).click(); fixture.changeName('Unfinished');
+    await expect(fixture.session.importPlex()).resolves.toBeNull();
+    expect(fixture.input().value).toBe('Unfinished'); expect(fixture.session.hasUnsaved()).toBe(true);
+    expect(fixture.message).toHaveBeenCalledWith(t('playlistImportSaveFirst'), true);
+    expect(mocks.savePlaylistWorkingCopy).not.toHaveBeenCalled();
+  });
   it('saves locally with independent history and truthful metadata, and Close only clears playlist selection', async () => {
     const fixture = await harness(); const routine = structuredClone(fixture.routine);
     fixture.button(t('newPlaylist')).click(); fixture.changeName('<Arrival>');

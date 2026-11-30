@@ -14,6 +14,19 @@ function content(): RoutineContent {
 }
 
 describe('strict routine content boundary', () => {
+  it('round-trips optional playlist link provenance and rejects malformed or extra source fields', () => {
+    const raw = content(); raw.schemaVersion = 2;
+    raw.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [{ ...raw.tracks[0]!, id: 'arrival-entry', cues: [] }],
+      source: { id: 'arrival', revision: 3, published: false, location: 'household', contentHash: 'a'.repeat(64) } } };
+    expect(parseRoutineContent(raw)).toEqual(raw);
+    for (const source of [null, { id: 'arrival', revision: 3, published: false },
+      ...[{ contentHash: 'bad' }, { contentHash: undefined }, { location: 'remote' }, { location: undefined }, { url: 'https://example.invalid' }]
+        .map(value => ({ ...raw.sequence!.walkIn!.source, ...value }))]) {
+      const input = structuredClone(raw); Object.assign(input.sequence!.walkIn!, { source });
+      if (source?.id === 'arrival' && Object.keys(source).length === 3) expect(parseRoutineContent(input)).toEqual(input);
+      else expect(() => parseRoutineContent(input)).toThrowError(expect.objectContaining({ status: 400, code: 'invalid_input' }));
+    }
+  });
   it('preserves absent, none and custom after rules with detached filler metadata', () => {
     const raw = content();
     expect(parseRoutineContent(raw).tracks[0]).not.toHaveProperty('after');

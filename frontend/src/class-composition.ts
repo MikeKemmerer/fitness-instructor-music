@@ -4,7 +4,8 @@ import { allRoutineTracks, newRoutine, type AudioAsset, type FillerRecording, ty
 import { createClassLibrary, type ClassSelection } from './class-library';
 import { captureCloudIdentity, getCloudContext, getCloudRole } from './cloud-client';
 import { cloudErrorMessage } from './cloud-ui';
-import { cloudHash, createCloudLibrary } from './cloud-library';
+import { createCloudLibrary } from './cloud-library';
+import { createPlaylistLinks, type SavedPlaylist } from './playlist-links';
 import { fillerControls } from './filler-controls';
 import * as offline from './offline';
 import { t } from './i18n';
@@ -30,6 +31,7 @@ export function createClassComposition(context: {
   recordings(): FillerRecording[];
   adoptMedia?(media: Record<string, AudioAsset>): void;
   managePlaylists(): void;
+  importPlaylist?(limit: number): Promise<SavedPlaylist | null>;
   changed(): void;
   status?(): void;
   message(message: string, error?: boolean): void;
@@ -43,6 +45,7 @@ export function createClassComposition(context: {
   const afterTracks = element('div', 'after-routine-phases');
   const mediaLibrary = createCloudLibrary();
   const library = createClassLibrary(undefined, mediaLibrary);
+  const links = createPlaylistLinks(context.hosted, library, mediaLibrary);
   let choices: PhaseChoices = { enabled: { walkIn: false, before: false, after: false, walkOut: false }, retained: {} };
   const openPhases: Partial<Record<Phase, boolean>> = {};
   let routineId = '';
@@ -51,7 +54,7 @@ export function createClassComposition(context: {
   let disposed = false;
   let generation = 0;
   let controller: AbortController | null = null;
-  let playlists: Array<{ playlist: MusicPlaylist; source: 'local' | 'household' }> = [];
+  let playlists: Array<{ playlist: MusicPlaylist; source: 'local' | 'household'; copy?: offline.PlaylistWorkingCopy }> = [];
   let catalogLoaded = false;
   const inputs = new Map<Phase, HTMLInputElement>();
   const fields: HTMLFieldSetElement[] = [];
@@ -77,10 +80,23 @@ export function createClassComposition(context: {
   }
   const refresh = () => run(async (signal, assert) => {
     const local = await offline.listMusicPlaylists(); assert();
-    const values = local.map(playlist => ({ playlist, source: 'local' as const }));
+    const working = await offline.listPlaylistWorkingCopies(); assert();
+    const cached = context.hosted ? await offline.listCachedMusicPlaylists() : []; assert();
     const cloud = context.hosted && getCloudContext().access === 'online'
-      ? [...await library.listPlaylists(false, { signal }), ...await library.listPlaylists(true, { signal })] : [];
-    assert(); playlists = [...values, ...cloud.map(playlist => ({ playlist, source: 'household' as const }))]; catalogLoaded = true;
+      ? [...await library.listPlaylists(false, { signal }), ...await library.listPlaylists(true, { signal })] : cached.map(value => value.playlist);
+    assert();
+    const values = new Map<string, typeof playlists[number]>();
+    const add = (entry: typeof playlists[number]) => values.set(`${entry.source}:${entry.playlist.id}:${entry.playlist.published}`, entry);
+    for (const playlist of local) add({ playlist, source: 'local' });
+    for (const playlist of cloud) add({ playlist, source: 'household' });
+    for (const copy of working) {
+      const source = copy.pendingCloud || copy.cloudBaseRevision !== null ? 'household' : 'local';
+      const playlist = copy.envelope.playlist;
+      if (source === 'household') values.delete(`local:${playlist.id}:false`);
+      const current = values.get(`${source}:${playlist.id}:false`);
+      if (copy.pendingCloud || !current || current.playlist.revision <= playlist.revision) add({ playlist, source, copy });
+    }
+    playlists = [...values.values()]; catalogLoaded = true;
   });
   for (const phase of phases) {
     const input = element('input'); input.type = 'checkbox'; inputs.set(phase, input);
@@ -100,28 +116,30 @@ export function createClassComposition(context: {
   }
   async function adopt(phase: 'walkIn' | 'walkOut', selected: typeof playlists[number], signal: AbortSignal, assert: () => void) {
     const reference = selected.playlist;
-    const cloud = selected.source === 'household' ? await library.readPlaylist(reference, { signal }) : null;
+    const cloud = selected.copy?.envelope ?? (selected.source === 'household' ? await library.readPlaylist(reference, { signal }) : null);
     assert();
     const playlist = cloud?.playlist ?? await offline.getMusicPlaylist(reference.id, reference.revision);
     assert();
     if (!playlist || playlist.id !== reference.id || playlist.revision !== reference.revision || playlist.published !== reference.published || !playlist.tracks.length) throw new Error('class_cache_unavailable');
-    if (allRoutineTracks(context.routine()).length - (context.routine().sequence?.[phase]?.tracks.length ?? 0) + playlist.tracks.length > 100) throw new Error('invalid_routine');
-    if (cloud) await mediaLibrary.downloadTracks(playlist.tracks, cloud.media, { signal }, reference.published ? { playlistId: reference.id, revision: reference.revision } : undefined);
-    assert();
-    const tracks = structuredClone(playlist.tracks);
-    const media: Record<string, AudioAsset> = {};
-    for (const track of tracks) {
-      const originalId = track.id;
-      const blob = await offline.getTrackBlob(originalId); assert();
-      if (!blob) throw new Error('missing_audio');
-      const hash = await cloudHash(blob); assert();
-      track.id = crypto.randomUUID(); track.cues = []; delete track.after;
-      await offline.cacheCloudTrack(track.id, blob, hash); assert();
-      if (cloud) media[track.id] = structuredClone(cloud.media[originalId]!);
-    }
+    await adoptSaved(phase, { envelope: cloud ?? { playlist, media: {} }, source: selected.source, pendingCloud: selected.copy?.pendingCloud }, signal, assert);
+  }
+  async function adoptSaved(phase: 'walkIn' | 'walkOut', saved: SavedPlaylist, signal: AbortSignal, assert: () => void) {
+    if (allRoutineTracks(context.routine()).length - (context.routine().sequence?.[phase]?.tracks.length ?? 0) + saved.envelope.playlist.tracks.length > 100) throw new Error('playlist_track_limit');
+    const adopted = await links.adopt(saved, { signal }, assert); assert();
     if (context.routine().locked || context.routine().published) throw new Error('routine_locked');
-    sequence()[phase] = { name: playlist.name, tracks, source: { id: reference.id, revision: reference.revision, published: reference.published } };
-    context.adoptMedia?.(media); changed();
+    sequence()[phase] = adopted.value;
+    context.adoptMedia?.(adopted.media); changed();
+  }
+  async function importPlaylist(phase: 'walkIn' | 'walkOut') {
+    if (!editable() || !context.importPlaylist) return;
+    const routine = context.routine();
+    const limit = 100 - allRoutineTracks(routine).length + (routine.sequence?.[phase]?.tracks.length ?? 0);
+    const saved = await context.importPlaylist(limit);
+    if (!saved) return;
+    if (!editable() || context.routine() !== routine || !choices.enabled[phase]) {
+      context.message(t('playlistImportedNotSelected'), true); return;
+    }
+    await run((signal, assert) => adoptSaved(phase, saved, signal, assert));
   }
   function render() {
     if (disposed) return;
@@ -154,6 +172,7 @@ export function createClassComposition(context: {
         choice.required = !selected; choice.setAttribute('aria-invalid', String(!selected));
         body.append(field(t('selectMusicPlaylist'), choice), iconButton(t('refreshPlaylists'), RefreshCw, () => { void refresh(); }),
           iconButton(t('manageMusicPlaylists'), ListMusic, () => { if (available()) context.managePlaylists(); }, true));
+        if (context.importPlaylist) body.append(iconButton(t('plexFromPlaylist'), ListMusic, () => { void importPlaylist(phase); }, true));
         if (selected) {
           const list = element('ol', 'phase-track-list');
           for (const track of selected.tracks) {
