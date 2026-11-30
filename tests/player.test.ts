@@ -8,7 +8,7 @@ const fsImportPath = (path: string) => resolve(path).replaceAll('\\', '/');
 import { beepOffsets, createPlayer, projectCues, transitionOverlap } from '../frontend/src/player';
 import { newRoutine, type Cue, type Filler, type FillerRecording, type Track } from '../shared/routine';
 import type { Player, PlayerState } from '../shared/player-contract';
-import { newMusicPlaylist, type ClassAudio } from '../shared/class-plan';
+import { newMusicPlaylist, routineClassAudio, type ClassAudio } from '../shared/class-plan';
 import { estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, runtimePcmBytes } from '../frontend/src/native-audio';
 
 const storage = vi.hoisted(() => ({
@@ -542,6 +542,57 @@ describe('local Web Audio player', () => {
     value.sequence = { crossfade: 0, before: { mode: 'hold', seconds: 0, bpm: 100, sound: 'soft' } };
     await player.load(value, { crossfade: 0 });
     expect(state.phase).toBe('routine');
+  });
+
+  it.each([
+    { walkInIndex: 1, override: {}, expected: 2, explicit: false },
+    { walkInIndex: 1, override: {}, expected: 2, explicit: true },
+    { walkInIndex: 2, override: {}, expected: 0 },
+    { walkInIndex: 1, override: { id: 'different' }, expected: 0 },
+    { walkInIndex: 1, override: { revision: 2 }, expected: 0 },
+    { walkInIndex: 1, override: { contentHash: 'b'.repeat(64) }, expected: 0 },
+  ])('continues a shared walk-in playlist at walk-out: $walkInIndex / $override / $explicit', async ({ walkInIndex, override, expected, explicit }) => {
+    const value = routine();
+    storage.durations.push(12, 12, 12, 12, 12, 12);
+    const entries = (offset: number) => Array.from({ length: 3 }, (_, index) =>
+      ({ ...value.tracks[0], id: String(offset + index), title: `Phase ${index}`, cues: [] }));
+    const source = { id: 'playlist', revision: 1, published: false, location: 'local' as const, contentHash: 'a'.repeat(64) };
+    value.sequence = { crossfade: 0, walkIn: { name: 'Shared', tracks: entries(3), source },
+      walkOut: { name: 'Shared', tracks: entries(6), source: { ...source, ...override } },
+      after: { mode: 'hold', seconds: 0, bpm: 100, sound: 'soft' } };
+    await player.load(value, explicit ? routineClassAudio(value) : undefined);
+    await player.play();
+    for (let index = 0; index < walkInIndex; index++) await player.next();
+    await player.advance();
+    expect(state.phase).toBe('routine');
+    for (let index = 0; index < value.tracks.length; index++) await player.next();
+    expect(state.phase).toBe('after');
+    await player.advance();
+    expect(state).toMatchObject({ phase: 'walk-out', phaseTrackIndex: expected, phaseTrackTitle: `Phase ${expected}` });
+    for (let index = expected; index < 3; index++) await player.next();
+    expect(state.status).toBe('finished');
+  });
+
+  it('continues the same legacy playlist through natural completion and resets on replay', async () => {
+    const value = routine();
+    value.tracks = value.tracks.slice(0, 1);
+    const playlist = { ...newMusicPlaylist(), tracks: routine().tracks.slice(0, 2).map(item => ({ ...item, cues: [] })) };
+    const audio: ClassAudio = { crossfade: 0, walkIn: playlist, walkOut: structuredClone(playlist) };
+    await player.load(value, audio);
+    await player.play();
+    await player.advance();
+    await advance(10);
+    await advance(12);
+    expect(state).toMatchObject({ phase: 'walk-out', phaseTrackIndex: 1 });
+    await player.next();
+    expect(state.status).toBe('finished');
+    await player.play();
+    expect(state).toMatchObject({ phase: 'walk-in', phaseTrackIndex: 0 });
+    await player.advance();
+    const start = MockContext.latest.currentTime;
+    await advance(start + 10);
+    await advance(start + 12);
+    expect(state).toMatchObject({ phase: 'walk-out', phaseTrackIndex: 1 });
   });
 
   it('unified unload releases sound, phase state and PCM while retaining a reusable player and subscription', async () => {
