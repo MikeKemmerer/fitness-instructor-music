@@ -4,15 +4,20 @@ import { canonicalAudioType, cloudHash, type CloudTransfer } from './cloud-libra
 import { CloudRequestError } from './cloud-client';
 import * as offline from './offline';
 
-export function samePlaylistContent(first: CloudMusicPlaylist, second: CloudMusicPlaylist): boolean {
+function playlistContent(envelope: CloudMusicPlaylist): string {
   const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
     ? Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)
       .sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, canonical(entry)])) : value;
-  const content = (envelope: CloudMusicPlaylist) => {
-    const { revision, locked, published, ...playlist } = envelope.playlist;
-    return JSON.stringify(canonical([playlist, envelope.media]));
-  };
-  return content(first) === content(second);
+  const { revision, locked, published, ...playlist } = envelope.playlist;
+  return JSON.stringify(canonical([playlist, envelope.media]));
+}
+
+export function samePlaylistContent(first: CloudMusicPlaylist, second: CloudMusicPlaylist): boolean {
+  return playlistContent(first) === playlistContent(second);
+}
+
+export function playlistContentHash(envelope: CloudMusicPlaylist): Promise<string> {
+  return cloudHash(new Blob([playlistContent(envelope)]));
 }
 
 export function createPlaylistSave(library = createClassLibrary()) {

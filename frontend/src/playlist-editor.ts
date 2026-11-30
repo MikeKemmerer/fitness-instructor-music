@@ -9,6 +9,9 @@ import { cloudErrorMessage } from './cloud-ui';
 import { cloudHash, createCloudLibrary, type CloudTransfer } from './cloud-library';
 import { createClassLibrary } from './class-library';
 import { createPlaylistSave, samePlaylistContent } from './playlist-save';
+import { createPlexPicker } from './plex-picker';
+import { chooseImportName, importNameKey } from './import-name';
+import type { SavedPlaylist } from './playlist-links';
 import * as offline from './offline';
 import { createDraftProtection } from './draft-protection';
 import { createAudioLibraryPicker } from './audio-library-picker';
@@ -44,6 +47,10 @@ export function createPlaylistEditor(context: PlaylistContext) {
   let persisted = false;
   let dirty = false;
   let busy = false;
+  let importing = false;
+  let importLimit = 100;
+  let finishImport: ((value: SavedPlaylist | null) => void) | null = null;
+  let importTarget: { playlist: MusicPlaylist; source: Source; localVersion: number | null; baseRevision: number | null; replacement: boolean } | null = null;
   let disposed = false;
   let initialized = false;
   let initializing: Promise<void> | null = null;
@@ -60,7 +67,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
   const rowSync: Array<() => void> = [];
   const author = () => !context.hosted || ['owner', 'editor'].includes(getCloudRole() ?? '');
   const online = () => context.hosted && getCloudContext().access === 'online' && navigator.onLine !== false;
-  const available = () => !disposed && !busy && !context.busy();
+  const available = () => !disposed && !busy && !importing && !context.busy();
   const editable = () => available() && author() && !!playlist && !playlist.locked && !playlist.published;
   const currentEnvelope = (): CloudMusicPlaylist => ({ playlist: structuredClone(playlist!), media: structuredClone(assets) });
   const fail = (error: unknown) => {
@@ -73,8 +80,11 @@ export function createPlaylistEditor(context: PlaylistContext) {
     if (ownedPreview && context.preview.getState().trackId === ownedPreview) context.preview.stop();
     ownedPreview = null;
   }
-  async function run(work: (transfer: CloudTransfer, assert: () => void) => Promise<void>, shared = false) {
-    if (disposed || busy || (!shared && context.busy())) return;
+  async function run(work: (transfer: CloudTransfer, assert: () => void) => Promise<void>, shared = false, importWork = false) {
+    if (disposed || busy || importing && !importWork || (!shared && context.busy())) {
+      if (importWork) throw new Error('cloud_cancelled');
+      return;
+    }
     busy = true;
     const active = new AbortController(); controller = active;
     const epoch = generation;
@@ -83,7 +93,10 @@ export function createPlaylistEditor(context: PlaylistContext) {
     if (!shared) context.working(true);
     sync();
     try { identity = context.hosted ? captureCloudIdentity() : () => {}; assert(); await work({ signal: active.signal }, assert); }
-    catch (error) { if (!disposed && (!(error instanceof Error) || error.message !== 'cloud_cancelled')) fail(error); }
+    catch (error) {
+      if (importWork) throw error;
+      if (!disposed && (!(error instanceof Error) || error.message !== 'cloud_cancelled')) fail(error);
+    }
     finally {
       if (controller === active) { busy = false; controller = null; }
       if (!shared) context.working(false);
@@ -239,7 +252,8 @@ export function createPlaylistEditor(context: PlaylistContext) {
     playlist = newMusicPlaylist(); playlist.name = t('newPlaylist'); source = context.hosted ? 'household' : 'local';
     assets = {}; copy = null; envelope = null; persisted = false; dirty = true; generation++; observe(); render(); name.focus();
   }, true);
-  filters.append(locationMenu.element, statusMenu.element, field(t('favoritesOnly'), favoritesOnly), refresh, newButton);
+  const fromPlex = iconButton(t('plexFromPlaylist'), ListMusic, () => { void importPlex(); }, true);
+  filters.append(locationMenu.element, statusMenu.element, field(t('favoritesOnly'), favoritesOnly), refresh, newButton, fromPlex);
   const choiceRows = element('div', 'playlist-library-rows');
   chooser.append(search, filters, choiceRows);
   const chooserHome = element('div'); chooserHome.append(chooser);
@@ -364,6 +378,97 @@ export function createPlaylistEditor(context: PlaylistContext) {
     stopPreview(); playlist = structuredClone(value.envelope.playlist); assets = structuredClone(value.envelope.media);
     envelope = value.source === 'household' ? structuredClone(value.envelope) : null;
     source = value.source; copy = value.copy; dirty = false; persisted = true; observe(); render();
+  }
+  const plex = createPlexPicker({
+    owner: () => context.hosted ? getCloudContext().user?.id ?? '' : 'local', author,
+    available: () => !disposed && !busy && !context.busy(),
+    identity: () => `${playlist?.id}:${generation}`,
+    remaining: () => importLimit, playlistsOnly: true, requireCompletePlaylist: true,
+    store: offline.storeTrack,
+    beforePreview: stopPreview,
+    keepFadeProfile: async (id, profile) => {
+      const blob = await offline.getTrackBlob(id);
+      if (blob) await offline.saveTrackFadeProfile(id, blob, profile);
+    },
+    importError: cloudErrorMessage,
+    restoreFocus: () => { if (!disposed && context.visible()) (playlist ? openDifferent : fromPlex).focus({ preventScroll: true }); },
+    closed: () => {
+      const complete = finishImport; finishImport = null; importing = false; importTarget = null;
+      complete?.(null); if (!disposed) sync();
+    },
+    beforePlaylistImport: async (initial, signal) => {
+      importTarget = null;
+      const epoch = generation;
+      const identity = context.hosted ? captureCloudIdentity() : () => {};
+      const assert = () => { identity(); if (disposed || signal.aborted || !author() || epoch !== generation) throw new Error('cloud_cancelled'); };
+      await catalog({ signal }, assert);
+      const targets = choices.filter(value => !value.playlist.published || !choices.some(other => !other.playlist.published
+        && other.source === value.source && other.playlist.id === value.playlist.id && importNameKey(other.playlist.name) === importNameKey(value.playlist.name)));
+      const id = (value: Choice) => `${value.source}:${value.playlist.id}:${value.playlist.published}`;
+      const decision = await chooseImportName('playlist', initial, targets.map(value => ({
+        id: id(value), name: value.playlist.name,
+        description: t(value.source === 'local' ? 'localFilter' : 'householdFilter'),
+        replaceable: !value.playlist.locked && !value.playlist.published,
+      })), document.body, signal);
+      assert();
+      if (!decision) return null;
+      const target = decision.replaceId ? targets.find(value => id(value) === decision.replaceId) : undefined;
+      if (decision.replaceId && !target) throw new Error('playlist_conflict');
+      if (target?.playlist.locked || target?.playlist.published) throw new Error('playlist_locked');
+      importTarget = { playlist: target ? structuredClone(target.playlist) : newMusicPlaylist(),
+        source: target?.source ?? (context.hosted ? 'household' : 'local'), localVersion: target?.copy?.localVersion ?? null,
+        baseRevision: target?.copy ? target.copy.cloudBaseRevision : target?.source === 'household' ? target.playlist.revision : null,
+        replacement: !!target };
+      importTarget.playlist.name = decision.name;
+      return decision.name;
+    },
+    added: async (tracks, failures, name, signal) => {
+      const target = importTarget;
+      if (!target || !name || !tracks.length || failures.length || tracks.length > importLimit) throw new Error('invalid_playlist');
+      let saved: offline.PlaylistWorkingCopy | null = null;
+      await run(async (_transfer, current) => {
+        const assert = () => { current(); if (signal.aborted || !author()) throw new Error('cloud_cancelled'); };
+        const transfer = { signal };
+        await catalog(transfer, assert);
+        if (!target.replacement && choices.some(value => importNameKey(value.playlist.name) === importNameKey(name))) throw new Error('playlist_conflict');
+        if (target.replacement) {
+          const head = target.source === 'household' && online() ? (await library.readPlaylistHead(target.playlist.id, transfer)).playlist
+            : target.source === 'local' ? await offline.getMusicPlaylist(target.playlist.id) : target.playlist;
+          assert();
+          if (!head || head.revision !== (target.baseRevision ?? target.playlist.revision)) throw new Error('playlist_conflict');
+          if (head.locked || head.published) throw new Error('playlist_locked');
+        }
+        for (const track of tracks) { track.cues = []; delete track.after; }
+        const snapshot = await saver.snapshot({ ...target.playlist, name, tracks }, {}); assert();
+        saved = await offline.savePlaylistWorkingCopy(snapshot, { expectedLocalVersion: target.localVersion,
+          cloud: target.source === 'household', cloudBaseRevision: target.baseRevision }); assert();
+        context.message(t(saved.pendingCloud ? 'savedPending' : 'playlistSaved'));
+        if (saved.pendingCloud && online()) {
+          try { saved = await saver.sync(saved, transfer) ?? saved; assert(); context.message(t(saved.pendingCloud ? 'savedPending' : 'cloudSaved')); }
+          catch (error) {
+            assert();
+            saved = await offline.getPlaylistWorkingCopy(snapshot.playlist.id) ?? saved; assert();
+            context.message(`${t('savedPending')} ${cloudErrorMessage(error)}`, true);
+          }
+        }
+        accept({ envelope: saved.envelope, copy: saved, source: target.source }); initialized = true;
+        await remember(); assert(); await catalog(transfer, assert, false);
+      }, false, true);
+      if (saved) {
+        const result: offline.PlaylistWorkingCopy = saved;
+        const complete = finishImport; finishImport = null; importing = false;
+        complete?.({ envelope: result.envelope, source: target.source, pendingCloud: result.pendingCloud });
+      }
+    },
+  });
+  function importPlex(limit = 100): Promise<SavedPlaylist | null> {
+    if (!available() || !author()) return Promise.resolve(null);
+    if (dirty) { context.message(t('playlistImportSaveFirst'), true); return Promise.resolve(null); }
+    importLimit = Math.min(100, limit);
+    if (importLimit < 1) { context.message(t('tooManyTracks'), true); return Promise.resolve(null); }
+    dismissChooser(true); importing = true; importTarget = null;
+    const result = new Promise<SavedPlaylist | null>(resolve => { finishImport = resolve; });
+    plex.openPlaylists(); sync(); return result;
   }
   function decide(prompt: string, trigger: HTMLElement,
     action: (saving: boolean, transfer: CloudTransfer, assert: () => void) => Promise<void>) {
@@ -563,6 +668,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     chooser.hidden = active && !chooserDialog.open; openDifferent.hidden = !active; openDifferent.disabled = !available();
     back.hidden = !returnVisible; back.disabled = !available(); close.disabled = !available(); chooserClose.disabled = !available();
     newButton.hidden = active || !author(); newButton.disabled = !available(); refresh.disabled = !available(); search.disabled = !available();
+    fromPlex.hidden = !author(); fromPlex.disabled = !available();
     name.disabled = !editable(); file.disabled = importAudio.disabled = !editable();
     saveButton.hidden = more.element.hidden = add.element.hidden = !author();
     saveButton.disabled = !editable() || (playlist ? validateMusicPlaylist(playlist).length > 0 : true);
@@ -618,11 +724,11 @@ export function createPlaylistEditor(context: PlaylistContext) {
   const unsubscribePreview = context.preview.subscribe(() => { if (!disposed) for (const update of rowSync) update(); }) ?? (() => {});
   render();
   return {
-    element: root, sync, restoreRecovery,
+    element: root, sync, restoreRecovery, importPlex,
     currentMedia: (): CloudMusicPlaylist[] => playlist && !disposed ? [currentEnvelope()] : [],
-    hasUnsaved: () => dirty, working: () => busy,
+    hasUnsaved: () => dirty, working: () => busy || importing,
     enter(fromRoutine = false) { returnVisible = fromRoutine || returnVisible; sync(); if (!initialized && available()) void initialize(); },
-    leave() { controller?.abort(); stopPreview(); reorder?.cancel(); picker.leave(); add.close(); more.close(); dismissChooser(true); },
+    leave() { controller?.abort(); stopPreview(); reorder?.cancel(); picker.leave(); plex.leave(); add.close(); more.close(); dismissChooser(true); },
     initialize,
     async syncPending(transfer: CloudTransfer = {}) {
       if (!online() || !author()) return;
@@ -633,7 +739,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     },
     dispose() {
       disposed = true; generation++; catalogGeneration++; recoveryGeneration++; controller?.abort(); stopPreview(); reorder?.cancel();
-      unsubscribePreview(); picker.dispose(); protection.dispose(); more.dispose(); add.dispose(); locationMenu.dispose(); statusMenu.dispose();
+      unsubscribePreview(); picker.dispose(); plex.dispose(); protection.dispose(); more.dispose(); add.dispose(); locationMenu.dispose(); statusMenu.dispose();
       chooserErrors.dispose();
       dialogDispose?.(); if (chooserDialog.open) chooserDialog.close(); document.documentElement.classList.remove('routine-chooser-open'); favorites.clear();
     },

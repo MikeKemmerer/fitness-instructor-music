@@ -27,6 +27,8 @@ import { createDraftProtection, createRecoveryPanel } from './draft-protection';
 import { createRoutineSave, sameSavedContent } from './routine-save';
 import { createAudioLibraryPicker } from './audio-library-picker';
 import { createPlexPicker } from './plex-picker';
+import { chooseImportName } from './import-name';
+import { createPlaylistLinks } from './playlist-links';
 import { cacheCloudTrack, clearActiveRoutine, deleteRoutineAndWorkingCopy, deleteRoutineWorkingCopy, getActiveRoutineSelection, getRoutineWorkingCopy, listCachedClassSetups, listClassSetups, listCloudRoutines, listRoutinePublications, listRoutineWorkingCopies, reconcileRoutineWorkingCopy, saveRoutineWorkingCopy, setActiveRoutineSelection, type RoutineWorkingCopy } from './offline';
 import { routineClassAudio } from '../../shared/class-plan';
 import type { ClassAudio, ClassPhase } from '../../shared/class-plan';
@@ -95,6 +97,7 @@ let playlistEditor: ReturnType<typeof createPlaylistEditor> | undefined;
 let composition: ReturnType<typeof createClassComposition> | undefined;
 let mediaLibrary: ReturnType<typeof createMediaLibrary> | undefined;
 const classLibrary = createClassLibrary();
+const playlistLinks = createPlaylistLinks(hostedPilot, classLibrary, cloudLibrary);
 const selectionKey = () => JSON.stringify(cloudSelection ? [cloudSelection.id, cloudSelection.revision, cloudSelection.published, !!cloudSelection.cached, cloudEnvelope?.media] : null);
 const classKey = () => JSON.stringify(selectedClass);
 let editorBusy = true;
@@ -1103,6 +1106,7 @@ const plexPicker = createPlexPicker({
   owner: () => hostedPilot ? getCloudContext().user?.id ?? '' : 'local',
   author: () => !hostedPilot || ['owner', 'editor'].includes(getCloudRole() ?? ''),
   available: () => routineOpen && canEdit() && !draft.locked && !editorBusy && !transportOperation.pending && !appDisposed,
+  identity: () => `${draft.id}:${draftGeneration}`,
   remaining: () => 100 - allRoutineTracks(draft).length,
   store: (file, signal) => storeTrack(file, signal),
   keepFadeProfile: async (id, profile) => {
@@ -1110,10 +1114,29 @@ const plexPicker = createPlexPicker({
     if (blob) await saveTrackFadeProfile(id, blob, profile);
   },
   beforePreview: stopEditorAudio,
+  importError: cloudErrorMessage,
+  beforePlaylistImport: async (initial, signal) => {
+    if (draft.tracks.length || persistedRevision !== null) return initial;
+    const source = draft; const generation = draftGeneration;
+    const identity = hostedPilot ? captureCloudIdentity() : () => {};
+    const assert = () => {
+      identity();
+      if (appDisposed || signal.aborted || draft !== source || generation !== draftGeneration || !canEdit() || draft.locked) throw new Error('cloud_cancelled');
+    };
+    const local = [...await listRoutines(), ...await listRoutinePublications()]; assert();
+    const working = await listRoutineWorkingCopies(); assert();
+    const remote = hostedPilot && getCloudContext().access === 'online'
+      ? [...await cloudLibrary.list(false, { signal }), ...await cloudLibrary.list(true, { signal })] : cachedCloudRoutines;
+    assert();
+    const values = [...local, ...remote, ...working.map(value => value.envelope.routine)].filter(value => value.id !== draft.id);
+    const decision = await chooseImportName('routine', draft.name === t('newName') ? initial : draft.name,
+      values.map(value => ({ id: value.id, name: value.name, description: '', replaceable: false })), shell, signal);
+    assert(); return decision?.name ?? null;
+  },
   restoreFocus: () => { if (!appDisposed && routineOpen && activeTab === 'edit') addTrackMenu.trigger.focus({ preventScroll: true }); },
   added: (tracks, failures, playlist) => {
     if (tracks.length && routineOpen && canEdit() && !draft.locked) {
-      if (playlist && !draft.tracks.length && persistedRevision === null && draft.name === t('newName')) draft.name = playlist.slice(0, 160);
+      if (playlist && !draft.tracks.length && persistedRevision === null) draft.name = playlist;
       draft.tracks.push(...tracks); dirty = true; draftGeneration++; refreshDraft(true);
     }
     notify([t('plexAdded', { count: tracks.length }), ...failures].join('\n'), failures.length > 0);
@@ -1761,6 +1784,7 @@ composition = createClassComposition({
   source: () => cloudSelection ? 'household' : 'local', selection: () => selectedClass,
   busy: () => editorBusy || transportOperation.pending || shell.classList.contains('class-mode'),
   recordings: fillerLibrary.choices, message: notify, managePlaylists: openClassMusic,
+  importPlaylist: limit => playlistEditor!.importPlex(limit),
   editable: canEdit,
   adoptMedia: media => { Object.assign(draftMedia, media); },
   changed: () => { dirty = true; draftGeneration++; refreshDraft(false, false); },
@@ -1789,22 +1813,27 @@ updateFeedback.setAttribute('role', 'status');
 updateFeedback.hidden = true;
 const updateFeedbackDisplay = transientText(updateFeedback);
 let updateBusy = false;
+let updateNeedsReload = false;
 const updateCheck = iconButton(t('appUpdateCheck'), RefreshCw, () => { void checkUpdate(); }, true);
 const updateApply = iconButton(t('appUpdateApply'), Download, () => { void applyUpdate(); }, true);
 updateApply.hidden = true;
 const updateActions = element('div', 'action-row');
 updateActions.append(updateCheck, updateApply);
 updateActions.hidden = !import.meta.env.PROD || !('serviceWorker' in navigator);
-const setUpdateWaiting = (waiting: boolean) => { updateStatus.hidden = !waiting; updateApply.hidden = !waiting; };
+const setUpdateWaiting = (waiting: boolean) => {
+  updateStatus.hidden = updateApply.hidden = !waiting && !updateNeedsReload;
+  updateStatus.textContent = t(waiting ? 'offlineUpdateWaiting' : 'appUpdateReloadReady');
+};
 const setUpdateBusy = (busy: boolean) => { updateBusy = busy; updateCheck.disabled = updateApply.disabled = busy; };
 async function checkUpdate(): Promise<void> {
   if (updateBusy || appDisposed) return;
   setUpdateBusy(true);
   updateFeedbackDisplay.show(t('appUpdateChecking'), false);
   try {
-    const waiting = await checkForAppUpdate(navigator.serviceWorker);
-    setUpdateWaiting(waiting);
-    updateFeedbackDisplay.show(waiting ? '' : t('appUpdateCurrent'), false);
+    const update = await checkForAppUpdate(navigator.serviceWorker, buildId);
+    updateNeedsReload = update === 'reload';
+    setUpdateWaiting(update === 'waiting');
+    updateFeedbackDisplay.show(update === 'current' ? t('appUpdateCurrent') : '', false);
   } catch { updateFeedbackDisplay.show(t('appUpdateCheckFailed')); }
   finally { setUpdateBusy(false); }
 }
@@ -1820,7 +1849,7 @@ async function applyUpdate(): Promise<void> {
   setUpdateBusy(true);
   updateFeedbackDisplay.show(t('appUpdateApplying'), false);
   try {
-    await activateAppUpdate(navigator.serviceWorker);
+    await activateAppUpdate(navigator.serviceWorker, buildId);
     disposeApp();
     window.location.reload();
   } catch {
@@ -1966,15 +1995,20 @@ function acceptWorkingCopy(copy: RoutineWorkingCopy): void {
 }
 
 function requestPreparation(): void { preparationFailed = false; autoPrepareRequested = true; schedulePreparation(); }
+function refreshablePlaylistLinks(): boolean {
+  return !selectedClass && canEdit() && !draft.locked && !shell.classList.contains('class-mode')
+    && !(loaded && ['playing', 'filler', 'paused'].includes(state.status))
+    && [draft.sequence?.walkIn, draft.sequence?.walkOut].some(value => value?.source && !value.source.published);
+}
 function schedulePreparation(): void {
-  if (!autoPrepareRequested || appDisposed || editorBusy || retryingPending || transportOperation.pending || composition?.working()) return;
+  if (!autoPrepareRequested || appDisposed || editorBusy || retryingPending || transportOperation.pending || composition?.working() || playlistEditor?.working()) return;
   if (!routineOpen || !draft.tracks.length || validateRoutine(draft).length || composition?.pending()) { autoPrepareRequested = false; return; }
-  if (loaded && state.status !== 'error' && preparedClassKey === classKey() && (selectedClass
+  if (!refreshablePlaylistLinks() && loaded && state.status !== 'error' && preparedClassKey === classKey() && (selectedClass
     ? loaded.id === selectedClass.setup.routine.id && loaded.revision === selectedClass.setup.routine.revision
     : loaded.id === draft.id && loaded.revision === draft.revision && preparedCloudBase === selectionKey()
       && contentFingerprint(loaded) === contentFingerprint(draft))) { autoPrepareRequested = false; return; }
   queueMicrotask(() => {
-    if (autoPrepareRequested && !appDisposed && !editorBusy && !retryingPending && !transportOperation.pending && !composition?.working()) {
+    if (autoPrepareRequested && !appDisposed && !editorBusy && !retryingPending && !transportOperation.pending && !composition?.working() && !playlistEditor?.working()) {
       autoPrepareRequested = false;
       preparationFailed = false;
       stopEditorAudio();
@@ -1992,7 +2026,7 @@ async function retryPending(): Promise<void> {
     return;
   }
   pendingSyncRequested = true;
-  if (editorBusy || appDisposed || transportOperation.pending || composition?.working()) return;
+  if (editorBusy || appDisposed || transportOperation.pending || composition?.working() || playlistEditor?.working()) return;
   pendingSyncRequested = false;
   editorBusy = true; syncAvailability();
   try {
@@ -2049,6 +2083,30 @@ async function persistDraft(action: 'save' | 'lock' | 'unlock'): Promise<void> {
 }
 
 async function prepareRoutine(current: () => boolean): Promise<void> {
+  if (refreshablePlaylistLinks()) {
+    const source = draft; const generation = draftGeneration;
+    const controller = new AbortController();
+    const identity = hostedPilot ? captureCloudIdentity() : () => {};
+    const active = { controller, current }; preparation = active;
+    const assert = () => {
+      identity();
+      if (!current() || appDisposed || controller.signal.aborted || draft !== source || generation !== draftGeneration || !refreshablePlaylistLinks()) {
+        controller.abort(); throw new CloudRequestError('cancelled');
+      }
+    };
+    try {
+      const result = await playlistLinks.refresh(draft, { ...cloudEnvelope?.media, ...draftMedia }, { signal: controller.signal }, assert);
+      assert();
+      if (result.changed) {
+        draft = result.routine; Object.assign(draftMedia, result.media); dirty = true; draftGeneration++; refreshDraft(true);
+      }
+      if (result.updated.length || result.warnings.length) {
+        notify([...(result.updated.length ? [t('playlistLinksUpdated', { names: result.updated.join(', ') })] : []),
+          ...result.warnings.map(value => t('playlistLinkUnavailable', { name: value.name, reason: cloudErrorMessage(value.error) }))].join('\n'),
+        !!result.warnings.length);
+      }
+    } finally { if (preparation === active) preparation = null; }
+  }
   if (composition?.pending()) throw new Error(t('choosePhasePlaylist'));
   if (!selectedClass) {
     assertValid();
@@ -2165,8 +2223,8 @@ function refreshDraft(structural: boolean, grouped = !structural): void {
       const target = validationTarget(error);
       const link = element('a', '', t(target.label));
       link.setAttribute('href', `#${target.id}`);
-      if (target.id === 'routine-transition-section') link.addEventListener('click', () => {
-        const details = editor.querySelector<HTMLDetailsElement>('.transition-details');
+      if (target.id === 'routine-transition-section' || target.id === 'routine-alert-section') link.addEventListener('click', () => {
+        const details = editor.querySelector<HTMLDetailsElement>(target.id === 'routine-alert-section' ? '.beep-details' : '.transition-details');
         if (details) details.open = true;
       });
       item.append(element('span', '', validationMessage(error)), link);

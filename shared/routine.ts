@@ -59,7 +59,7 @@ export interface Filler {
 export interface RoutinePlaylist {
   name: string;
   tracks: Track[];
-  source?: { id: string; revision: number; published: boolean };
+  source?: { id: string; revision: number; published: boolean; location?: 'local' | 'household'; contentHash?: string };
 }
 
 export interface RoutineSequence {
@@ -212,8 +212,10 @@ export function validateRoutine(routine: Routine): string[] {
           || !Array.isArray(playlist.tracks) || !playlist.tracks.length) { errors.push('Invalid phase playlist'); continue; }
         const source = playlist.source;
         if (source !== undefined && (!source || typeof source !== 'object'
-          || Object.keys(source).some(key => !['id', 'revision', 'published'].includes(key))
+          || Object.keys(source).some(key => !['id', 'revision', 'published', 'location', 'contentHash'].includes(key))
           || typeof source.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(source.id)
+          || source.location !== undefined && !['local', 'household'].includes(source.location)
+          || source.contentHash !== undefined && (typeof source.contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(source.contentHash))
           || !Number.isSafeInteger(source.revision) || source.revision < 1 || typeof source.published !== 'boolean')) errors.push('Invalid playlist source');
         if (validateRoutine({ ...routine, sequence: undefined, tracks: playlist.tracks }).length
           || playlist.tracks.some(track => !track || track.cues?.length !== 0 || track.after !== undefined)) errors.push('Invalid phase playlist');

@@ -598,7 +598,7 @@ function checkedWorkingEnvelope(value: CloudRoutine): CloudRoutine {
     for (const playlist of [snapshot.routine.sequence.walkIn, snapshot.routine.sequence.walkOut]) {
       if (!playlist) continue;
       fields(playlist, ['name', 'tracks', 'source']);
-      if (playlist.source) fields(playlist.source, ['id', 'revision', 'published']);
+      if (playlist.source) fields(playlist.source, ['id', 'revision', 'published', 'location', 'contentHash']);
     }
   }
   const assets = new Map<string, string>();

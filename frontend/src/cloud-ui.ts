@@ -46,7 +46,9 @@ export function cloudErrorMessage(error: unknown): string {
     track_integrity_failed: 'cloudIntegrity', track_conflict: 'cloudTrackConflict',
     class_cache_unavailable: 'classCacheUnavailable', class_reference_unavailable: 'classCacheUnavailable',
     playlist_locked: 'cloudLocked', class_setup_locked: 'cloudLocked',
-    playlist_conflict: 'routineConflict', class_setup_conflict: 'routineConflict',
+    playlist_conflict: 'playlistConflict', class_setup_conflict: 'routineConflict',
+    playlist_unavailable: 'playlistUnavailable', playlist_updates_offline: 'playlistUpdatesOffline',
+    playlist_track_limit: 'playlistTrackLimit', invalid_playlist: 'playlistInvalid',
     class_reference_unpublished: 'classReferenceUnpublished',
   };
   const code = error instanceof Error ? error.message : '';

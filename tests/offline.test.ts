@@ -1399,6 +1399,20 @@ describe('unified durable working copies', () => {
     expect(stores.routineWorkingCopies.size).toBe(0);
   });
 
+  it('saves linked playlist provenance without accepting undeclared fields', async () => {
+    const value = envelope();
+    const track = { id: 'arrival', title: 'Arrival', duration: 2, firstBeat: 0, cues: [], bodyArea: '' };
+    const asset = { id: 'asset', sha256: 'a'.repeat(64), bytes: 44, contentType: 'audio/wav' };
+    value.routine.sequence = { crossfade: 1, walkIn: { name: 'Walk in', tracks: [track],
+      source: { id: 'arrival', revision: 2, published: false, location: 'local', contentHash: 'a'.repeat(64) } } };
+    value.media = { arrival: asset };
+    const saved = await saveRoutineWorkingCopy(value, options);
+    expect(saved.envelope.routine.sequence?.walkIn?.source).toEqual(value.routine.sequence.walkIn!.source);
+    Object.assign(value.routine.sequence.walkIn!.source!, { token: 'synthetic' });
+    await expect(saveRoutineWorkingCopy(value, { ...options, expectedLocalVersion: 1 })).rejects.toThrow('invalid_routine');
+    expect((await getRoutineWorkingCopy(value.routine.id))?.envelope).toEqual(saved.envelope);
+  });
+
   it('preserves a flash-marked cue through a working-copy save', async () => {
     const value = envelope();
     const asset = { id: 'asset', sha256: 'a'.repeat(64), bytes: 44, contentType: 'audio/wav' };
@@ -5205,6 +5219,27 @@ describe('production-only service worker shell', () => {
       expect(shell.deleteCache).not.toHaveBeenCalled();
     },
   );
+
+  it('reports its own injected build to the page without activating or changing caches', async () => {
+    const shell = worker(manifest, {}, 'self.REHEARSAL_BUILD_ID = "2026-11-29T09:18:10.439Z";');
+    const message = { type: 'GET_APP_BUILD' };
+    for (const client of [null, { type: 'worker', url: origin }, { type: 'window', url: 'https://evil.example/' }, { type: 'window', url: '' }]) {
+      expect(shell.retire(client, message).reply).not.toHaveBeenCalled();
+    }
+    const request = shell.retire({ type: 'window', id: 'app', url: origin }, message);
+    expect(request.reply).toHaveBeenCalledExactlyOnceWith({ buildId: '2026-11-29T09:18:10.439Z' });
+    expect(shell.skipWaiting).not.toHaveBeenCalled();
+    expect(shell.open).not.toHaveBeenCalled();
+    expect(shell.deleteCache).not.toHaveBeenCalled();
+    await shell.retire().pending;
+    expect(shell.retire({ type: 'window', id: 'app', url: origin }, message).reply).not.toHaveBeenCalled();
+  });
+
+  it('explicitly reports an unknown build from an unstamped worker', () => {
+    const shell = worker();
+    const request = shell.retire({ type: 'window', id: 'app', url: origin }, { type: 'GET_APP_BUILD' });
+    expect(request.reply).toHaveBeenCalledExactlyOnceWith({ buildId: null });
+  });
 
   it('activates a waiting update only when a same-origin window explicitly asks', async () => {
     const shell = worker();

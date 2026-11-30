@@ -404,6 +404,21 @@ when asked. Completed Close stops/releases audio and clears active Routines/Teac
 selection, without deleting saved content. New routine becomes available again.
 Close currently presents the decision dialog even for an unchanged routine.
 
+## App Updates
+
+Save edits, stop playback and leave Class mode before updating. While online,
+open **Settings > Check for updates** and keep the app open during the download.
+Choose **Update now** when offered. If the browser already installed the update
+while the app was closed, this action reloads into that installed build instead.
+An unsuccessful check does not mean the running version is current.
+
+On an older iPhone home-screen installation that still reports "latest version"
+with an old footer version, save edits and fully close the app in the iPhone app
+switcher, then reopen the same home-screen icon while online. Closing the app
+does not delete saved routines or downloaded music. Do not sign out, remove the
+home-screen app or clear website data to update; those actions can remove private
+offline content. Recheck the footer version after reopening.
+
 ## Pre-Class Check
 
 - Verify the exact device, speaker/Bluetooth route, volume, first song, filler and cues.

@@ -70,6 +70,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   const expanded = new Set(Array.from(existing).filter(details => details.open).map(details => details.dataset.trackId));
   const transitionsWereOpen = host.querySelector<HTMLDetailsElement>('.transition-details')?.open;
   const transitionsWereReviewed = host.querySelector<HTMLSpanElement>('.reviewed-badge')?.hidden === false;
+  const beepsWereOpen = host.querySelector<HTMLDetailsElement>('.beep-details')?.open;
   const reorderReport = reorderReports.get(host) ?? element('p', 'visually-hidden');
   reorderReport.setAttribute('role', 'status');
   reorderReport.setAttribute('aria-live', 'polite');
@@ -227,7 +228,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     grip.setAttribute('aria-pressed', 'false');
     trackReorder.bind(track, trackCard, grip);
     summary.append(grip, element('span', 'track-number', String(index + 1).padStart(2, '0')), summaryTitle,
-      element('span', 'mono muted', formatTime(track.duration)));
+      element('span', 'track-duration mono muted', formatTime(track.duration)));
     details.append(summary);
     const body = element('div', 'track-editor-body');
     const trackCurrent = () => current() && routine.tracks.includes(track);
@@ -959,10 +960,10 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     levelsGroup.append(element('legend', '', t('levels')), gain.element, loudnessControls);
     for (const group of [tempoGroup, levelsGroup]) { group.disabled = !editable(); contentFields.push(group); }
     analysis.append(element('summary', '', t('analysis')), tempoGroup, levelsGroup);
-    trackFields.append(tools, facts, grid, analysis, cueList);
+    trackFields.append(tools, facts, grid, analysis, afterControls, cueList);
     body.append(auditionControls, trackFields);
     details.append(body);
-    trackCard.append(details, afterControls);
+    trackCard.append(details);
     trackList.append(trackCard);
   });
   const transitions = element('section', 'editor-section');
@@ -1113,6 +1114,18 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   beeps.id = 'routine-alert-section';
   beeps.tabIndex = -1;
   beeps.append(element('h2', '', t('alerts')));
+  const beepDetails = element('details', 'settings-disclosure beep-details');
+  beepDetails.open = beepsWereOpen ?? false;
+  const beepSummary = element('summary');
+  const syncBeeps = () => {
+    beepSummary.textContent = [
+      routine.beepEvery > 0 ? t('beepRepeatSummary', { time: formatTime(routine.beepEvery) }) : '',
+      routine.beepRemaining > 0 ? t('beepCountdownSummary', { time: formatTime(routine.beepRemaining) }) : '',
+      (routine.beepOnceRemaining ?? 0) > 0 ? t('beepWarningSummary', { time: formatTime(routine.beepOnceRemaining!) }) : '',
+    ].filter(Boolean).join(' / ') || t('beepTimersOff');
+  };
+  refreshers.push(syncBeeps);
+  syncBeeps();
   const beepFields = element('div', 'field-grid');
   beepFields.append(
     field(t('beepEvery'), numberInput(routine.beepEvery, 0, 7200, value => mutate(() => { routine.beepEvery = value; }))),
@@ -1124,7 +1137,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   );
   const alertFields = content(t('alerts'));
   alertFields.append(beepFields);
-  beeps.append(alertFields);
+  beepDetails.append(beepSummary, alertFields);
+  beeps.append(beepDetails);
   if (context.beforeTracks) form.append(context.beforeTracks);
   form.append(tracks);
   if (context.afterTracks) form.append(context.afterTracks);
@@ -1145,7 +1159,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     syncAvailability: () => sync(preview.getState()),
     cancelJobs,
     refreshFillers,
-    refreshTiming: () => { refreshTiming(); syncReview(); },
+    refreshTiming: () => { refreshTiming(); syncReview(); syncBeeps(); },
     dispose: () => { disposed = true; cancelJobs(); for (const display of errorDisplays.values()) display.dispose(); unsubscribe(); },
   };
 }

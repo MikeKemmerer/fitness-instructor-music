@@ -131,18 +131,67 @@ function settled(worker: ServiceWorker, states: readonly ServiceWorkerState[], t
   });
 }
 
-export async function checkForAppUpdate(serviceWorker: UpdateWorkers, timeout = 120_000): Promise<boolean> {
-  const registration = await serviceWorker.getRegistration();
-  if (!registration) throw new Error('update_unavailable');
-  await registration.update();
-  const installing = registration.installing;
-  if (installing) await settled(installing, ['installed', 'activated', 'redundant'], timeout);
-  return Boolean(registration.waiting);
+async function activeBuildId(registration: ServiceWorkerRegistration, timeout: number): Promise<string> {
+  const active = registration.active;
+  if (!active || await settled(active, ['activated', 'redundant'], timeout) !== 'activated') {
+    throw new Error('update_unavailable');
+  }
+  return new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    const cleanup = () => {
+      clearTimeout(timer);
+      channel.port1.onmessage = channel.port1.onmessageerror = null;
+      channel.port1.close(); channel.port2.close();
+    };
+    const fail = (error: unknown) => { cleanup(); reject(error); };
+    const timer = setTimeout(() => fail(new Error('update_timeout')), Math.min(timeout, 5_000));
+    channel.port1.onmessage = (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (!data || typeof data !== 'object' || !('buildId' in data) ||
+        typeof data.buildId !== 'string' || !data.buildId.trim()) {
+        fail(new Error('update_unavailable'));
+        return;
+      }
+      cleanup();
+      resolve(data.buildId);
+    };
+    channel.port1.onmessageerror = () => fail(new Error('update_unavailable'));
+    try { active.postMessage({ type: 'GET_APP_BUILD' }, [channel.port2]); }
+    catch (error) { fail(error); }
+  });
 }
 
-export async function activateAppUpdate(serviceWorker: UpdateWorkers, timeout = 30_000): Promise<void> {
-  const waiting = (await serviceWorker.getRegistration())?.waiting;
-  if (!waiting) throw new Error('update_unavailable');
+export async function checkForAppUpdate(
+  serviceWorker: UpdateWorkers, runningBuildId: string, timeout = 120_000,
+): Promise<'current' | 'waiting' | 'reload'> {
+  if (typeof runningBuildId !== 'string' || !runningBuildId.trim()) throw new Error('update_unavailable');
+  const registration = await serviceWorker.getRegistration();
+  if (!registration) throw new Error('update_unavailable');
+  let installing = registration.installing;
+  const found = () => { installing = registration.installing ?? installing; };
+  registration.addEventListener('updatefound', found);
+  try {
+    await registration.update();
+    found();
+    if (installing) {
+      const state = await settled(installing, ['installed', 'activated', 'redundant'], timeout);
+      if (state === 'redundant') throw new Error('update_failed');
+      if (state !== 'installed' && state !== 'activated') throw new Error('update_timeout');
+    }
+    if (registration.waiting) return 'waiting';
+    return await activeBuildId(registration, timeout) === runningBuildId ? 'current' : 'reload';
+  } finally { registration.removeEventListener('updatefound', found); }
+}
+
+export async function activateAppUpdate(serviceWorker: UpdateWorkers, runningBuildId: string, timeout = 30_000): Promise<void> {
+  if (typeof runningBuildId !== 'string' || !runningBuildId.trim()) throw new Error('update_unavailable');
+  const registration = await serviceWorker.getRegistration();
+  if (!registration) throw new Error('update_unavailable');
+  const waiting = registration.waiting;
+  if (!waiting) {
+    if (await activeBuildId(registration, timeout) !== runningBuildId) return;
+    throw new Error('update_unavailable');
+  }
   const activated = settled(waiting, ['activated', 'redundant'], timeout);
   waiting.postMessage({ type: 'ACTIVATE_UPDATE' });
   if (await activated !== 'activated') throw new Error('update_failed');

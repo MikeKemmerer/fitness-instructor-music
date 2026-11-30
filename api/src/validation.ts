@@ -155,8 +155,12 @@ function parseRoutinePlaylist(input: unknown): RoutinePlaylist {
   const value = strictRecord(input, hasSource ? ['name', 'tracks', 'source'] : ['name', 'tracks']);
   const playlist: RoutinePlaylist = { name: text(value.name), tracks: array(value.tracks, 100).map(parseTrack) };
   if (hasSource) {
-    const source = strictRecord(value.source, ['id', 'revision', 'published']);
-    playlist.source = { id: text(source.id), revision: expectedRevision(source.revision), published: boolean(source.published) };
+    const keys = ['id', 'revision', 'published'];
+    for (const key of ['location', 'contentHash']) if (Object.prototype.hasOwnProperty.call(value.source, key)) keys.push(key);
+    const source = strictRecord(value.source, keys);
+    playlist.source = { id: text(source.id), revision: expectedRevision(source.revision), published: boolean(source.published),
+      ...(keys.includes('location') ? { location: choice(source.location, ['local', 'household'] as const) } : {}),
+      ...(keys.includes('contentHash') ? { contentHash: text(source.contentHash, 64) } : {}) };
   }
   return playlist;
 }

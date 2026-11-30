@@ -180,10 +180,14 @@ function cachedShellResponse(target) {
 }
 
 self.addEventListener('message', event => {
-  if (event.data?.type === 'ACTIVATE_UPDATE') {
+  if (event.data?.type === 'GET_APP_BUILD' || event.data?.type === 'ACTIVATE_UPDATE') {
     const source = event.source;
     if (retired || !source || source.type !== 'window') return;
     try { if (new URL(source.url).origin !== SCOPE.origin) return; } catch { return; }
+    if (event.data.type === 'GET_APP_BUILD') {
+      event.ports?.[0]?.postMessage({ buildId: self.REHEARSAL_BUILD_ID ?? null });
+      return;
+    }
     event.waitUntil(installWork.then(() => self.skipWaiting()));
     return;
   }
