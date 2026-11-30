@@ -1,6 +1,6 @@
-import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_SKIP_FADE, transitionAfter, validateRoutine, type Cue, type Filler, type Routine, type Track } from '../../shared/routine';
+import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_SKIP_FADE, transitionAfter, validateRoutine, type Cue, type Filler, type Routine, type RoutinePlaylist, type Track } from '../../shared/routine';
 import type { Player, PlayerState } from '../../shared/player-contract';
-import { routineClassAudio, type ClassAudio, type ClassPhase } from '../../shared/class-plan';
+import { routineClassAudio, type ClassAudio, type ClassPhase, type MusicPlaylist } from '../../shared/class-plan';
 import { getReadiness, getReadinessClass, getTrackBlob, getTrackFadeProfile, MAX_DECODED_BYTES, MAX_TRACK_SECONDS, saveTrackFadeProfile } from './offline';
 import { analyzeFadeProfile, type FadeProfile } from './fade-profile';
 import { routinePlan, transitionOverlap, usesSweetBoundary, type ProfileLookup, type RoutineSegment } from './routine-timing';
@@ -75,6 +75,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   let sourceTracks: Track[] = [];
   let routineStart: number | null = null;
   let routineEnd: number | null = null;
+  let walkOutStart = 0;
+  let samePhasePlaylist = false;
   let state = initialState();
   let crucialOnly = false;
   let segments: Segment[] = [];
@@ -148,10 +150,10 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     }
   }
 
-  function appendPhase(result: Segment[], phase: ClassPhase, start: number): void {
+  function appendPhase(result: Segment[], phase: ClassPhase, start: number, departureIndex = walkOutStart): void {
     if (!routine || phase === 'finished') return;
     const previous = result.at(-1);
-    const incoming = phasePlan(phase, start);
+    const incoming = phasePlan(phase, start, phase === 'walk-out' ? departureIndex : 0, departureIndex);
     if (!incoming.length) return;
     const requested = Math.max(previous?.kind === 'filler' || incoming[0].kind === 'filler' ? 0.01 : 0,
       classAudio?.crossfade ?? 0);
@@ -160,13 +162,13 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     result.push(...incoming);
   }
 
-  function phasePlan(phase: ClassPhase, start: number, firstIndex = 0): Segment[] {
+  function phasePlan(phase: ClassPhase, start: number, firstIndex = 0, departureIndex = walkOutStart): Segment[] {
     if (!routine || phase === 'finished') return [];
     if (phase === 'routine') {
       const result: Segment[] = routinePlan(routine, id => profiles.get(id), firstIndex, start).segments;
       const last = result.at(-1);
       if (last?.kind === 'song' && last.trackIndex === routine.tracks.length - 1 && classAudio) {
-        appendPhase(result, nextPhase('routine'), end(last));
+        appendPhase(result, nextPhase('routine'), end(last), departureIndex);
       }
       return result;
     }
@@ -191,6 +193,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   function initialPlan(): Segment[] {
     routineStart = null;
     routineEnd = null;
+    walkOutStart = 0;
     return phasePlan(classAudio ? classPhases(classAudio)[0] : 'routine', 0);
   }
 
@@ -360,7 +363,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     if (current && phaseOf(current) === 'routine' && routine && current.trackIndex + 1 < routine.tracks.length &&
       !indices.includes(current.trackIndex + 1) && indices.length < 2) indices.push(current.trackIndex + 1);
     if (current && current.kind === 'filler' && classAudio && phaseOf(current) !== 'routine' && indices.length < 2) {
-      const upcoming = phasePlan(nextPhase(phaseOf(current)), seconds).find(segment => segment.kind === 'song');
+      const target = nextPhase(phaseOf(current));
+      const upcoming = phasePlan(target, seconds, target === 'walk-out' ? walkOutStart : 0).find(segment => segment.kind === 'song');
       if (upcoming && !indices.includes(upcoming.trackIndex)) indices.push(upcoming.trackIndex);
     }
     return indices;
@@ -756,6 +760,9 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       targetPhase = nextPhase(phase);
       nextIndex = 0;
     }
+    const departureIndex = advancePhase && phase === 'walk-in' && samePhasePlaylist
+      ? ((current.phaseTrackIndex ?? 0) + 1) % classAudio!.walkOut!.tracks.length : walkOutStart;
+    if (targetPhase === 'walk-out' && targetPhase !== phase) nextIndex = departureIndex;
     if (targetPhase === 'finished') {
       project();
       checkpoint = seconds;
@@ -774,7 +781,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       if (wasRunning && (active.length >= 4 || active.filter(segment => envelope(segment, seconds) > 0).length >= 3)) {
         throw new Error('audio_decoder_busy');
       }
-      const upcoming = phasePlan(targetPhase, seconds, nextIndex);
+      const upcoming = phasePlan(targetPhase, seconds, nextIndex, departureIndex);
       const incomingIndex = upcoming.find(segment => segment.kind === 'song')?.trackIndex;
       const resume = wasRunning ? audioContext().resume() : Promise.resolve();
       const indices = incomingIndex === undefined ? [] : wasRunning && current.kind === 'song' ?
@@ -786,6 +793,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       if (wasRunning && context?.state !== 'running') throw new Error('audio_interrupted');
       const handoff = position();
       if (ownerAt(handoff) !== current) return;
+      walkOutStart = departureIndex;
       const voice = wasRunning ? voices.get(current) : undefined;
       const fade = targetPhase !== phase || phase !== 'routine' ? classAudio?.crossfade ?? 0 :
         routine.skipFade ?? (routine.crossfadeMode === 'sweet' ? DEFAULT_SWEET_SKIP_FADE :
@@ -869,6 +877,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     firedAlarms.clear();
     routineStart = null;
     routineEnd = null;
+    walkOutStart = 0;
     segments = phasePlan('walk-in', 0);
     state = { ...initialState(), ducked: state.ducked, beepsMuted: state.beepsMuted };
     if (context?.state === 'running') void context.suspend().catch(() => undefined);
@@ -1025,6 +1034,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     releaseFillerCache();
     routine = null;
     classAudio = undefined;
+    samePhasePlaylist = false;
+    walkOutStart = 0;
     sourceTracks = [];
     segments = [];
     profiles.clear();
@@ -1061,6 +1072,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       routine = structuredClone(value);
       updateBuses();
       classAudio = undefined;
+      samePhasePlaylist = false;
+      walkOutStart = 0;
       sourceTracks = [];
       segments = [];
       emit();
@@ -1069,6 +1082,25 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
         if (validateRoutine(routine).length) throw new Error('invalid_routine');
         const selectedAudio = audio === undefined ? routineClassAudio(routine) : audio;
         classAudio = selectedAudio === undefined ? undefined : snapshotClassAudio(selectedAudio);
+        if (classAudio?.walkIn && classAudio.walkOut) {
+          const owned = routine.sequence;
+          const matchesOwned = (playlist: MusicPlaylist, phase: RoutinePlaylist | undefined) =>
+            !!phase && playlist.id === routine!.id && playlist.tracks.length === phase.tracks.length &&
+            playlist.tracks.every((track, index) => track.id === phase.tracks[index].id);
+          if (audio === undefined || owned && matchesOwned(classAudio.walkIn, owned.walkIn) &&
+            matchesOwned(classAudio.walkOut, owned.walkOut)) {
+            const first = routine.sequence?.walkIn?.source;
+            const last = routine.sequence?.walkOut?.source;
+            samePhasePlaylist = !!first && !!last && first.id === last.id && first.revision === last.revision &&
+              first.published === last.published && first.location === last.location && first.contentHash === last.contentHash;
+          } else {
+            const first = classAudio.walkIn;
+            const last = classAudio.walkOut;
+            samePhasePlaylist = first.id === last.id && first.revision === last.revision && first.published === last.published &&
+              first.tracks.every((track, index) => track.id === last.tracks[index]?.id);
+          }
+          samePhasePlaylist &&= classAudio.walkIn.tracks.length === classAudio.walkOut.tracks.length;
+        }
         sourceTracks = [...routine.tracks, ...classAudio?.walkIn?.tracks ?? [], ...classAudio?.walkOut?.tracks ?? []];
         if (sourceTracks.length > 100) throw new Error('invalid_routine');
         for (const track of sourceTracks) {

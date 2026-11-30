@@ -30,6 +30,13 @@ Walk-in and pre/post phases require instructor advancement, so the whole-class t
 is configured. An active Hold gap also makes the routine duration open-ended. A finite whole-class estimate
 includes walk-out tracks and their phase crossfades.
 
+When walk-in and walk-out use the same saved playlist snapshot, advancing from
+walk-in records the next song for walk-out, wrapping to the first after the last.
+Walk-out then plays from that song to the end once. Matching uses playlist
+provenance, not names; different snapshots keep their normal starting song.
+The offset is in-memory playback state, reset on load and replay, and never
+changes the saved or prepared routine.
+
 ## Plex Music Source
 
 Plex is a browser-direct import source (no API or server changes). `frontend/src/plex-client.ts`
