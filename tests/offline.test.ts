@@ -1399,6 +1399,20 @@ describe('unified durable working copies', () => {
     expect(stores.routineWorkingCopies.size).toBe(0);
   });
 
+  it('saves linked playlist provenance without accepting undeclared fields', async () => {
+    const value = envelope();
+    const track = { id: 'arrival', title: 'Arrival', duration: 2, firstBeat: 0, cues: [], bodyArea: '' };
+    const asset = { id: 'asset', sha256: 'a'.repeat(64), bytes: 44, contentType: 'audio/wav' };
+    value.routine.sequence = { crossfade: 1, walkIn: { name: 'Walk in', tracks: [track],
+      source: { id: 'arrival', revision: 2, published: false, location: 'local', contentHash: 'a'.repeat(64) } } };
+    value.media = { arrival: asset };
+    const saved = await saveRoutineWorkingCopy(value, options);
+    expect(saved.envelope.routine.sequence?.walkIn?.source).toEqual(value.routine.sequence.walkIn!.source);
+    Object.assign(value.routine.sequence.walkIn!.source!, { token: 'synthetic' });
+    await expect(saveRoutineWorkingCopy(value, { ...options, expectedLocalVersion: 1 })).rejects.toThrow('invalid_routine');
+    expect((await getRoutineWorkingCopy(value.routine.id))?.envelope).toEqual(saved.envelope);
+  });
+
   it('preserves a flash-marked cue through a working-copy save', async () => {
     const value = envelope();
     const asset = { id: 'asset', sha256: 'a'.repeat(64), bytes: 44, contentType: 'audio/wav' };

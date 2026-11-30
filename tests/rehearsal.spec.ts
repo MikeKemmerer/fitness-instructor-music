@@ -84,6 +84,7 @@ test('R17 R18 R22 held duration, percentage controls and transient errors preser
   await automaticReady(page);
   await setSlider(page.getByRole('slider', { name: 'Music volume', exact: true }), 55);
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+  await edit.locator('.beep-details > summary').click();
   await setSlider(edit.getByRole('slider', { name: 'Beep volume', exact: true }), 40);
   const cueId = await edit.locator('.cue-row').first().getAttribute('data-cue-id');
   const cue = edit.locator(`.cue-row[data-cue-id="${cueId}"]`);
@@ -1055,7 +1056,7 @@ test('full class workflow uses saved references, silent practice and real audio 
   await first.locator('textarea:focus').fill('First real-clock cue');
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).fill('0:00.5');
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).press('Tab');
-  await first.locator(':scope > summary').click();
+  if (!await first.evaluate(node => (node as HTMLDetailsElement).open)) await first.locator(':scope > summary').click();
   const afterToggle = first.locator('..').getByRole('button', { name: 'Filler & fade after Routine A.wav', exact: true });
   await afterToggle.click();
   const gap = first.locator('..').getByRole('group', { name: 'Filler & fade after Routine A.wav', exact: true });
@@ -1190,10 +1191,10 @@ test('full class workflow uses saved references, silent practice and real audio 
 
 test('custom filler summary follows its track while collapsed, reordered and reloaded', async ({ page }, testInfo) => {
   await demo(page);
-  const first = page.locator('details[data-track-id]').first();
-  const id = await first.getAttribute('data-track-id');
+  const id = await page.locator('details[data-track-id]').first().getAttribute('data-track-id');
+  const first = page.locator(`details[data-track-id="${id}"]`);
   const title = await first.locator('.track-title').textContent();
-  await first.locator(':scope > summary').click();
+  if (!await first.evaluate(node => (node as HTMLDetailsElement).open)) await first.locator(':scope > summary').click();
   const afterToggle = page.locator(`.track-card[data-track-id="${id}"]`).getByRole('button', { name: `Filler & fade after ${title}`, exact: true });
   await afterToggle.click();
   const panel = page.locator(`.track-card[data-track-id="${id}"]`).getByRole('group', { name: `Filler & fade after ${title}`, exact: true });
@@ -1202,17 +1203,20 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   await panel.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
   await panel.getByRole('combobox', { name: 'Filler sound', exact: true }).press('Escape'); await expect(panel).toBeHidden(); await expect(afterToggle).toBeFocused();
   const indicator = page.locator(`[data-after-track-id="${id}"]`);
-  await expect(first).not.toHaveAttribute('open');
+  await expect(first).toHaveAttribute('open');
   await expect(indicator).toBeVisible();
   await expect(indicator).toHaveClass(/active/);
   await expect(indicator).toContainText(`Custom filler after ${title}`);
   await expect(indicator).toContainText('Synthetic drums / Until Continue');
   await expect(page.locator(`.track-card[data-track-id="${id}"] .after-track-status`)).toBeVisible();
+  await first.locator(':scope > summary').click();
+  await expect(first).not.toHaveAttribute('open');
+  await expect(indicator).toBeHidden();
   await page.setViewportSize({ width: 1280, height: 900 });
-  await indicator.scrollIntoViewIfNeeded();
+  await first.locator(':scope > summary').scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath('custom-filler-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
-  await indicator.scrollIntoViewIfNeeded();
+  await first.locator(':scope > summary').scrollIntoViewIfNeeded();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('custom-filler-mobile.png') });
   await first.getByRole('button', { name: `Reorder ${title}`, exact: true }).press('ArrowDown');
@@ -1224,6 +1228,7 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(indicator).toContainText('Synthetic drums / Until Continue');
+  if (!await first.evaluate(node => (node as HTMLDetailsElement).open)) await first.locator(':scope > summary').click();
   await afterToggle.click();
   await panel.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('inherit');
   await expect(indicator).toBeHidden();
