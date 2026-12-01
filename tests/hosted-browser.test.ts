@@ -931,7 +931,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     expect(calls.slice(beforeSave).some(call => call.path === '/api/classes' && call.method === 'POST')).toBe(false);
     expect(calls.slice(beforeSave).some(call => call.path.startsWith('/api/media/') && call.method !== 'GET')).toBe(false);
     const saved = (await workingCopies(page))[0]!.envelope;
-    expect(saved.routine.schemaVersion).toBe(2);
+    expect(saved.routine.schemaVersion).toBe(3);
     expect(saved.routine.sequence).toMatchObject({ walkIn: { name: 'Shared lobby' }, walkOut: { name: 'Shared lobby' },
       before: { mode: 'hold' }, after: { mode: 'hold' } });
     expect(saved.routine.sequence!.walkIn!.tracks[0]!.id).not.toBe(saved.routine.sequence!.walkOut!.tracks[0]!.id);

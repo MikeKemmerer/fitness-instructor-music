@@ -32,8 +32,8 @@ export class CosmosRoutines extends CloudDocumentsCosmos<CloudRoutine, Routine, 
   }
   validateReplacement(previous: CloudRoutine, next: unknown): void {
     const candidate = next && typeof next === 'object' && 'routine' in next ? next.routine : null;
-    if (previous.routine.schemaVersion === 2 && candidate && typeof candidate === 'object'
-      && 'schemaVersion' in candidate && candidate.schemaVersion === 1) {
+    if (candidate && typeof candidate === 'object' && 'schemaVersion' in candidate
+      && typeof candidate.schemaVersion === 'number' && candidate.schemaVersion < previous.routine.schemaVersion) {
       throw new ApiError(409, 'routine_schema_downgrade');
     }
   }

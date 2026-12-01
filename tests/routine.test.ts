@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cueSeconds, newRoutine, reorderTrack, transitionAfter, validateRoutine, validFillerRecording, type Track } from '../shared/routine';
+import { cueSeconds, newRoutine, recommendedBeatmatchRampSeconds, reorderTrack, transitionAfter, validateRoutine, validFillerRecording, type Track } from '../shared/routine';
 import { newMusicPlaylist, validateClassSetup, validateMusicPlaylist, type ClassSetup, type MusicPlaylist } from '../shared/class-plan';
 
 const track: Track = { id: 'track-1', title: 'Test', duration: 60, bpm: 120, firstBeat: 1, bodyArea: '', cues: [] };
@@ -36,6 +36,75 @@ describe('cue timing contract', () => {
     expect(validateRoutine(routine)).toEqual([]);
     unknown.cues = [{ id: 'cue', note: 'Counted', anchor: { kind: 'count', count: 5 } }];
     expect(validateRoutine(routine)).toContain('Invalid cue position');
+  });
+
+  it('continues accepting v1/v2 routines and reserves beatmatching fields for v3', () => {
+    const routine = newRoutine();
+    routine.tracks = [structuredClone(track)];
+    for (const schemaVersion of [1, 2] as const) {
+      expect(validateRoutine({ ...routine, schemaVersion })).toEqual([]);
+      expect(validateRoutine({ ...routine, schemaVersion, tracks: [{ ...track, targetBpm: 120 }] }))
+        .toContain('Beatmatching fields require routine schema 3');
+      expect(validateRoutine({ ...routine, schemaVersion, tracks: [{ ...track, beatGridConfirmed: true }] }))
+        .toContain('Beatmatching fields require routine schema 3');
+      expect(validateRoutine({ ...routine, schemaVersion, tracks: [{ ...track, after: { mode: 'inherit', beatmatch: {} } }] }))
+        .toContain('Beatmatching fields require routine schema 3');
+    }
+    expect(validateMusicPlaylist({ ...newMusicPlaylist(), tracks: [{ ...track, targetBpm: 120 }] }))
+      .toContain('Beatmatching fields require routine schema 3');
+    expect(newRoutine().schemaVersion).toBe(3);
+  });
+
+  it.each([40, 220])('accepts target BPM boundary %s', targetBpm => {
+    const routine = newRoutine();
+    routine.tracks = [{ ...track, targetBpm }];
+    expect(validateRoutine(routine)).toEqual([]);
+  });
+  it.each([-1, 39.99, 220.01, NaN, Infinity, '120', null])('rejects invalid target BPM %s', targetBpm => {
+    const routine = newRoutine();
+    routine.tracks = [{ ...track, targetBpm: targetBpm as number }];
+    expect(validateRoutine(routine)).toContain('Invalid target BPM');
+  });
+  it('rejects malformed beat-grid confirmation flags', () => {
+    const routine = newRoutine();
+    routine.tracks = [{ ...track, beatGridConfirmed: 'yes' as unknown as boolean }];
+    expect(validateRoutine(routine)).toContain('Invalid beat grid confirmation');
+  });
+
+  it('validates beatmatch opt-in and its optional manual ramp bounds', () => {
+    const routine = newRoutine();
+    routine.tracks = [{ ...track, after: { mode: 'inherit', crossfadeMode: 'fixed', beatmatch: {} } }];
+    expect(validateRoutine(routine)).toEqual([]);
+    for (const rampSeconds of [1, 30]) {
+      routine.tracks[0].after = { mode: 'inherit', crossfadeMode: 'fixed', beatmatch: { rampSeconds } };
+      expect(validateRoutine(routine)).toEqual([]);
+    }
+    for (const rampSeconds of [0.99, 30.01, NaN, Infinity, '5', null]) {
+      routine.tracks[0].after = { mode: 'inherit', crossfadeMode: 'fixed', beatmatch: { rampSeconds: rampSeconds as number } };
+      expect(validateRoutine(routine)).toContain('Invalid beatmatch settings');
+    }
+    routine.tracks[0].after = { mode: 'inherit', crossfadeMode: 'fixed', beatmatch: { rampSeconds: 5, unexpected: true } } as Track['after'];
+    expect(validateRoutine(routine)).toContain('Invalid beatmatch settings');
+  });
+
+  it('recommends a bounded half-second tempo-delta ramp from effective BPM values', () => {
+    const outgoing = { bpm: 100 };
+    const incoming = { bpm: 110 };
+    expect(recommendedBeatmatchRampSeconds(outgoing, incoming)).toBe(8);
+    expect(recommendedBeatmatchRampSeconds(incoming, outgoing)).toBe(8);
+    expect(recommendedBeatmatchRampSeconds({ bpm: 100, targetBpm: 120 }, { bpm: 110, targetBpm: 100 })).toBe(12);
+    expect(recommendedBeatmatchRampSeconds({ bpm: 100 }, { bpm: 100 })).toBe(0);
+    expect(recommendedBeatmatchRampSeconds({ bpm: undefined }, incoming)).toBeUndefined();
+    expect(recommendedBeatmatchRampSeconds({ bpm: 40 }, { bpm: 220 })).toBe(12);
+    expect(recommendedBeatmatchRampSeconds({ bpm: 100 }, { bpm: 101 })).toBe(4.5);
+  });
+
+  it('does not make missing beat data or a real filler gap persistence errors', () => {
+    const routine = newRoutine();
+    routine.tracks = [{ ...track, bpm: undefined, after: { mode: 'inherit', crossfadeMode: 'fixed', beatmatch: {} } }];
+    expect(validateRoutine(routine)).toEqual([]);
+    routine.tracks[0].after = { mode: 'custom', filler: { ...routine.filler, mode: 'timed', seconds: 5 }, beatmatch: {} };
+    expect(validateRoutine(routine)).toEqual([]);
   });
 
   it.each([null, undefined, [], 'invalid'])('returns controlled errors for malformed roots %s', value => {

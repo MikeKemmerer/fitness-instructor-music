@@ -7,7 +7,7 @@ import '@fontsource/barlow-condensed/600.css';
 import './styles.css';
 import { ArrowRight, Bell, BellOff, Check, Copy, Hand, Headphones, ListMusic, LockKeyhole,
   Maximize2, Mic, Minimize2, Moon, MoveHorizontal, Pause, Pencil, Play, Plus, Save, Settings2, SkipBack, SkipForward, Square, Sun, UnlockKeyhole, X,
-  CloudUpload, Download, RefreshCw, Send, Trash2, Star, Minus, Ellipsis, ChevronDown, LogIn, LogOut } from 'lucide';
+  CloudUpload, Download, RefreshCw, Send, Trash2, Star, Minus, Ellipsis, ChevronDown, LogIn, LogOut, RotateCcw } from 'lucide';
 import { allRoutineTracks, cueSeconds, newRoutine, validateRoutine, type Cue, type Routine, type Track } from '../../shared/routine';
 import type { PlayerState } from '../../shared/player-contract';
 import { createPlayer } from './player';
@@ -834,6 +834,9 @@ const fillerState = element('p', 'filler-state');
 const transport = element('div', 'transport');
 const stop = iconButton(t('stop'), Square, () => { stopEditorAudio(); transportOperation.cancel(() => player.stop()); });
 const previous = iconButton(t('previous'), SkipBack, () => { stopEditorAudio(); void transportOperation.run(() => player.previous()); });
+const returnToWalkIn = iconButton(t('returnToWalkIn'), RotateCcw, () => {
+  stopEditorAudio(); void transportOperation.run(() => player.returnToWalkIn());
+}, true);
 const play = iconButton(t('play'), Play, () => {
   stopEditorAudio();
   if (transportOperation.pending || state.status === 'playing' || state.status === 'filler') {
@@ -848,7 +851,7 @@ const advance = iconButton(t('advancePhase', { phase: t('phaseRoutine') }), Arro
   if (!state.canAdvance || state.status === 'paused' || !player.advance || transportOperation.pending) return;
   stopEditorAudio(); void transportOperation.run(() => player.advance!());
 }, true);
-transport.append(stop, previous, play, next, hold, continueButton, advance);
+transport.append(stop, previous, returnToWalkIn, play, next, hold, continueButton, advance);
 const practiceTools = element('div', 'practice-tools');
 const editCueToggle = iconButton(t('editCueTimes'), Pencil, () => {
   if (!cueEditing && !eligiblePracticeTrack()) return;
@@ -1570,7 +1573,7 @@ function nameRoutine(label: string, initial: string, action: (name: string) => P
 
 async function independentRoutine(source: Routine, name: string, media: CloudRoutine['media']): Promise<CloudRoutine> {
   const identity = hostedPilot ? captureCloudIdentity() : () => {};
-  const copy = duplicateDraft(source); copy.schemaVersion = 2; copy.name = name; delete copy.savedAt;
+  const copy = duplicateDraft(source); copy.schemaVersion = Math.max(copy.schemaVersion, 2) as 2 | 3; copy.name = name; delete copy.savedAt;
   const copiedMedia: CloudRoutine['media'] = {};
   for (const track of allRoutineTracks(copy)) {
     const originalId = track.id;
@@ -1606,7 +1609,7 @@ async function openLegacyRoutine(selection: ClassSelection, confirmed = false): 
     const playlist = resolved.audio[phase];
     if (playlist?.tracks.length) sequence[phase] = { name: playlist.name, tracks: structuredClone(playlist.tracks), source: selection.setup[phase] };
   }
-  const snapshot = await independentRoutine({ ...resolved.routine, sequence, schemaVersion: 2 }, selection.setup.name, resolved.media ?? resolved.envelope?.media ?? {});
+  const snapshot = await independentRoutine({ ...resolved.routine, sequence, schemaVersion: Math.max(resolved.routine.schemaVersion, 2) as 2 | 3 }, selection.setup.name, resolved.media ?? resolved.envelope?.media ?? {});
   clearCloudSelection(); draft = snapshot.routine; draftMedia = snapshot.media; selectedClass = null;
   persistedRevision = null; dirty = true; routineOpen = true; chooserOpen = false; draftGeneration++; refreshDraft(true); requestPreparation();
 }
@@ -1881,7 +1884,7 @@ mediaLibrary = createMediaLibrary({ hosted: hostedPilot, cloud: cloudLibrary, pr
     { routine: draft, media: { ...cloudEnvelope?.media, ...draftMedia } },
     ...(playlistEditor?.currentMedia() ?? []),
     ...(loaded ? [{ routine: loaded, media: {} }] : []),
-    ...(loaded && preparedAudio ? [{ routine: { ...loaded, schemaVersion: 2 as const,
+    ...(loaded && preparedAudio ? [{ routine: { ...loaded, schemaVersion: Math.max(loaded.schemaVersion, 2) as 2 | 3,
       sequence: { crossfade: preparedAudio.crossfade, before: preparedAudio.before, after: preparedAudio.after } }, media: {} }] : []),
     ...[preparedAudio?.walkIn, preparedAudio?.walkOut].flatMap(playlist => playlist ? [{ playlist, media: {} }] : []),
   ],
@@ -2390,6 +2393,8 @@ function syncAvailability(): void {
   }
   for (const button of [play, stop]) button.disabled = !loaded && !transportOperation.pending;
   for (const button of [previous, next, hold, continueButton]) button.disabled = transportOperation.pending || !loaded;
+  returnToWalkIn.hidden = !preparedAudio?.walkIn?.tracks.length;
+  returnToWalkIn.disabled = transportOperation.pending || !loaded;
   if (state) {
     hold.disabled ||= state.holding || !['playing', 'filler'].includes(state.status);
     continueButton.disabled ||= state.status !== 'filler';

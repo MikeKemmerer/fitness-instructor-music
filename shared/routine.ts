@@ -26,6 +26,10 @@ export interface Track {
   artist?: string;
   duration: number;
   bpm?: number;
+  /** Playback tempo target; source `bpm` remains the measured/source tempo. */
+  targetBpm?: number;
+  /** Explicitly confirms an ambiguous first beat at source time zero. */
+  beatGridConfirmed?: boolean;
   firstBeat: number;
   cues: Cue[];
   bodyArea: string;
@@ -56,6 +60,22 @@ export interface Filler {
   recording?: FillerRecording;
 }
 
+export function recommendedBeatmatchRampSeconds(
+  outgoing: Pick<Track, 'bpm' | 'targetBpm'>,
+  incoming: Pick<Track, 'bpm' | 'targetBpm'>,
+): number | undefined {
+  const outgoingBpm = outgoing.targetBpm ?? outgoing.bpm;
+  const incomingBpm = incoming.targetBpm ?? incoming.bpm;
+  const validBpm = (bpm: number | undefined): bpm is number =>
+    bpm !== undefined && Number.isFinite(bpm) && bpm >= 40 && bpm <= 220;
+  if (!validBpm(outgoingBpm) || !validBpm(incomingBpm)) return undefined;
+  const lower = Math.min(outgoingBpm, incomingBpm);
+  const spread = Math.max(outgoingBpm, incomingBpm) - lower;
+  if (spread === 0) return 0;
+  const unrounded = 4 + (spread / lower) * 40;
+  return Math.min(12, Math.max(4, Math.round(unrounded * 2) / 2));
+}
+
 export interface RoutinePlaylist {
   name: string;
   tracks: Track[];
@@ -71,7 +91,7 @@ export interface RoutineSequence {
 }
 
 export interface Routine {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   id: string;
   name: string;
   revision: number;
@@ -102,7 +122,7 @@ export function allRoutineFillers(routine: Routine): Filler[] {
 }
 
 export type TrackTransition = ({ mode: 'none' | 'inherit' } | { mode: 'custom'; filler: Filler; crossfade?: number })
-  & { crossfadeMode?: FadeStyle | 'inherit' };
+  & { crossfadeMode?: FadeStyle | 'inherit'; beatmatch?: { rampSeconds?: number } };
 
 export function trackFadeChoice(after?: TrackTransition): FadeStyle | 'inherit' {
   // An authored seconds override pre-dating styles always meant a fixed fade.
@@ -131,9 +151,9 @@ export function validateRoutine(routine: Routine): string[] {
   const errors: string[] = [];
   const nonnegative = (value: number) => Number.isFinite(value) && value >= 0;
   if (!routine || typeof routine !== 'object' || Array.isArray(routine)) return ['Invalid routine'];
-  if (routine.schemaVersion !== 1 && routine.schemaVersion !== 2) errors.push('Unsupported schema');
+  if (routine.schemaVersion !== 1 && routine.schemaVersion !== 2 && routine.schemaVersion !== 3) errors.push('Unsupported schema');
   if (routine.savedAt !== undefined && (!Number.isSafeInteger(routine.savedAt) || routine.savedAt < 0)) errors.push('Invalid saved time');
-  if (routine.sequence !== undefined && routine.schemaVersion !== 2) errors.push('Unsupported sequence schema');
+  if (routine.sequence !== undefined && routine.schemaVersion === 1) errors.push('Unsupported sequence schema');
   if (typeof routine.id !== 'string' || !routine.id || typeof routine.name !== 'string' || !routine.name.trim() || routine.name.length > 160) errors.push('Invalid routine name or ID');
   if (!Number.isInteger(routine.revision) || routine.revision < 1) errors.push('Invalid revision');
   if (typeof routine.locked !== 'boolean' || typeof routine.published !== 'boolean') errors.push('Invalid routine state');
@@ -160,6 +180,12 @@ export function validateRoutine(routine: Routine): string[] {
     if (typeof track.title !== 'string' || !track.title.trim() || track.title.length > 300 || typeof track.bodyArea !== 'string' || track.bodyArea.length > 160
       || (track.artist !== undefined && (typeof track.artist !== 'string' || track.artist.length > 300))) errors.push('Invalid track text');
     if (track.gain !== undefined && (!nonnegative(track.gain) || track.gain > 1.5)) errors.push('Invalid track gain');
+    if ((routine.schemaVersion === 1 || routine.schemaVersion === 2)
+      && (track.targetBpm !== undefined || track.beatGridConfirmed !== undefined || track.after?.beatmatch !== undefined)) {
+      errors.push('Beatmatching fields require routine schema 3');
+    }
+    if (track.targetBpm !== undefined && (!Number.isFinite(track.targetBpm) || track.targetBpm < 40 || track.targetBpm > 220)) errors.push('Invalid target BPM');
+    if (track.beatGridConfirmed !== undefined && typeof track.beatGridConfirmed !== 'boolean') errors.push('Invalid beat grid confirmation');
     if (track.after !== undefined) {
       const after = track.after;
       if (!after || typeof after !== 'object' || !['none', 'inherit', 'custom'].includes(after.mode)
@@ -168,6 +194,14 @@ export function validateRoutine(routine: Routine): string[] {
       else if (after.mode === 'custom') {
         if (!after.filler || typeof after.filler !== 'object') errors.push('Invalid transition');
         else if (validateRoutine({ ...routine, sequence: undefined, tracks: [], filler: after.filler, crossfade: after.crossfade ?? routine.crossfade }).length) errors.push('Invalid transition');
+      }
+      if (after && typeof after === 'object' && !Array.isArray(after) && after.beatmatch !== undefined) {
+        const beatmatch = after.beatmatch;
+        if (!beatmatch || typeof beatmatch !== 'object' || Array.isArray(beatmatch)
+          || Object.keys(beatmatch).some(key => key !== 'rampSeconds')
+          || beatmatch.rampSeconds !== undefined && (!Number.isFinite(beatmatch.rampSeconds) || beatmatch.rampSeconds < 1 || beatmatch.rampSeconds > 30)) {
+          errors.push('Invalid beatmatch settings');
+        }
       }
     }
     if (!Number.isFinite(track.duration) || track.duration <= 0 || track.duration > 1200) errors.push('Track duration must be 0-1200 seconds');
@@ -257,7 +291,7 @@ export function reorderTrack(routine: Routine, trackId: string, destination: num
 
 export function newRoutine(): Routine {
   return {
-    schemaVersion: 2, id: crypto.randomUUID(), name: 'My barre class', revision: 1,
+    schemaVersion: 3, id: crypto.randomUUID(), name: 'My barre class', revision: 1,
     locked: false, published: false, tracks: [],
     filler: { mode: 'none', seconds: 15, bpm: 100, sound: 'soft' },
     crossfade: DEFAULT_SWEET_MAX_FADE, crossfadeMode: 'sweet', beepEvery: 0, beepRemaining: 0, beepOnceRemaining: 0, beepVolume: DEFAULT_BEEP_VOLUME,

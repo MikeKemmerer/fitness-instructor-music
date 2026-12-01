@@ -244,8 +244,9 @@ export async function inspectLocalAudioReferences(asset: AudioAsset, recordingId
       fields(routine, ['schemaVersion', 'id', 'name', 'revision', 'locked', 'published', 'tracks', 'filler',
         'crossfade', 'crossfadeMode', 'skipFade', 'beepEvery', 'beepRemaining', 'beepOnceRemaining', 'beepVolume', 'sequence', 'savedAt']);
       for (const track of allRoutineTracks(routine)) {
-        fields(track, ['id', 'title', 'artist', 'duration', 'bpm', 'firstBeat', 'cues', 'bodyArea', 'gain', 'after']);
-        if (track.after) fields(track.after, track.after.mode === 'custom' ? ['mode', 'crossfadeMode', 'filler', 'crossfade'] : ['mode', 'crossfadeMode']);
+        fields(track, ['id', 'title', 'artist', 'duration', 'bpm', 'targetBpm', 'beatGridConfirmed', 'firstBeat', 'cues', 'bodyArea', 'gain', 'after']);
+        if (track.after) fields(track.after, track.after.mode === 'custom'
+          ? ['mode', 'crossfadeMode', 'filler', 'crossfade', 'beatmatch'] : ['mode', 'crossfadeMode', 'beatmatch']);
         for (const cue of track.cues) {
           fields(cue, ['id', 'anchor', 'note', 'beep', 'flash', 'crucial']);
           fields(cue.anchor, cue.anchor.kind === 'count' ? ['kind', 'count'] : ['kind', 'seconds']);
@@ -621,8 +622,9 @@ function checkedWorkingEnvelope(value: CloudRoutine): CloudRoutine {
     throw new Error('invalid_media');
   }
   for (const track of tracks) {
-    fields(track, ['id', 'title', 'artist', 'duration', 'bpm', 'firstBeat', 'cues', 'bodyArea', 'gain', 'after']);
-    if (track.after) fields(track.after, track.after.mode === 'custom' ? ['mode', 'crossfadeMode', 'filler', 'crossfade'] : ['mode', 'crossfadeMode']);
+    fields(track, ['id', 'title', 'artist', 'duration', 'bpm', 'targetBpm', 'beatGridConfirmed', 'firstBeat', 'cues', 'bodyArea', 'gain', 'after']);
+    if (track.after) fields(track.after, track.after.mode === 'custom'
+      ? ['mode', 'crossfadeMode', 'filler', 'crossfade', 'beatmatch'] : ['mode', 'crossfadeMode', 'beatmatch']);
     for (const cue of track.cues) {
       fields(cue, ['id', 'anchor', 'note', 'beep', 'flash', 'crucial']);
       fields(cue.anchor, cue.anchor.kind === 'count' ? ['kind', 'count'] : ['kind', 'seconds']);
@@ -638,7 +640,7 @@ function checkedWorkingEnvelope(value: CloudRoutine): CloudRoutine {
 }
 
 function checkRoutineDowngrade(previous: Routine | undefined, next: Routine): void {
-  if (previous?.schemaVersion === 2 && next.schemaVersion === 1) throw new Error('routine_conflict');
+  if (previous && next.schemaVersion < previous.schemaVersion) throw new Error('routine_conflict');
 }
 
 export async function getRoutineWorkingCopy(id: string): Promise<RoutineWorkingCopy | null> {

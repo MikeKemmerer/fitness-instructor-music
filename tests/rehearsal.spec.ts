@@ -1454,7 +1454,7 @@ test('real drum BPM analysis and recorded filler work from the editor', async ({
   await drum.getByRole('button', { name: 'Detect BPM', exact: true }).click();
   await expect(drum.locator('.bpm-detection')).toContainText('Estimated BPM: 120', { timeout: 30000 });
   await drum.getByRole('button', { name: 'Apply BPM and first beat', exact: true }).click();
-  await expect(drum.getByRole('spinbutton', { name: 'BPM', exact: true })).toHaveValue('120');
+  await expect(drum.getByRole('spinbutton', { name: 'Source BPM', exact: true })).toHaveValue('120');
   expect(Number(await drum.getByLabel('First beat (seconds)', { exact: true }).inputValue())).toBeLessThan(0.1);
   await page.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('lofi');
   await expect(page.getByRole('spinbutton', { name: 'Filler BPM', exact: true })).toBeDisabled();
@@ -1745,7 +1745,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   const analysis = song.locator('.analysis-details');
   await expect(analysis).not.toHaveAttribute('open');
   await analysis.locator(':scope > summary').click();
-  await song.getByRole('spinbutton', { name: 'BPM', exact: true }).fill('120');
+  await song.getByRole('spinbutton', { name: 'Source BPM', exact: true }).fill('120');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('count');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('timestamp');
   await expect(row.getByLabel('Value', { exact: true })).toHaveValue('1:05.5');

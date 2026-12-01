@@ -1,17 +1,56 @@
-import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_SKIP_FADE, transitionAfter, validateRoutine, type Cue, type Filler, type Routine, type RoutinePlaylist, type Track } from '../../shared/routine';
+import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_SKIP_FADE, recommendedBeatmatchRampSeconds, transitionAfter, validateRoutine, type Cue, type Filler, type Routine, type RoutinePlaylist, type Track } from '../../shared/routine';
 import type { Player, PlayerState } from '../../shared/player-contract';
 import { routineClassAudio, type ClassAudio, type ClassPhase, type MusicPlaylist } from '../../shared/class-plan';
 import { getReadiness, getReadinessClass, getTrackBlob, getTrackFadeProfile, MAX_DECODED_BYTES, MAX_TRACK_SECONDS, saveTrackFadeProfile } from './offline';
 import { analyzeFadeProfile, type FadeProfile } from './fade-profile';
-import { routinePlan, transitionOverlap, usesSweetBoundary, type ProfileLookup, type RoutineSegment } from './routine-timing';
+import { plannedTrackDuration, routinePlan, transitionOverlap, usesSweetBoundary, type ProfileLookup, type RoutineSegment } from './routine-timing';
 import { getFillerBuffer, LOFI_ASSET, releaseFillerCache } from './filler-audio';
-import { assertRuntimeDecoderAvailable, decodeRuntimeAudio, estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, registerRuntimePcm, runtimePcmBytes } from './native-audio';
+import { assertRuntimeDecoderAvailable, decodeRuntimeAudio, estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, registerRuntimePcm, reserveRuntimePcm, runtimePcmBytes } from './native-audio';
 import { classFillers, classPhases, fillerKey, snapshotClassAudio } from './session-runtime';
+import { renderPitchPreserved, tempoInputAt, tempoOutputAt, trackTempoMap, type TempoPoint } from './tempo-stretch';
 
 export { transitionOverlap };
 
-export function projectCues(track: Track, elapsed: number, crucialOnly = false) {
-  const cues = track.cues.filter(cue => !crucialOnly || cue.crucial === true).map(cue => ({ note: cue.note, seconds: cueSeconds(cue, track) }))
+export function beatmatchPreparationError(routine: Routine): string | null {
+  const tracks = routine.tracks;
+  for (const [index, outgoing] of tracks.entries()) {
+    const target = outgoing.targetBpm ?? outgoing.bpm;
+    if (outgoing.targetBpm !== undefined) {
+      if (outgoing.bpm === undefined) return 'beatmatch_invalid_grid';
+      if (Math.abs(outgoing.targetBpm - outgoing.bpm) / outgoing.bpm > 0.2) return 'beatmatch_tempo_limit';
+    }
+
+    const setting = outgoing.after?.beatmatch;
+    if (!setting) continue;
+    const incoming = tracks[index + 1];
+    if (!incoming) return 'beatmatch_missing_incoming_track';
+    const transition = transitionAfter(routine, index).filler;
+    if (transition.mode === 'hold' || transition.mode === 'timed' && transition.seconds > 0) {
+      return 'beatmatch_filler_gap';
+    }
+
+    const incomingTarget = incoming.targetBpm ?? incoming.bpm;
+    const validGrid = (track: Track) => Number.isFinite(track.bpm) && track.bpm! >= 40 && track.bpm! <= 220 &&
+      Number.isFinite(track.firstBeat) && track.firstBeat >= 0 && track.firstBeat < track.duration &&
+      (track.firstBeat !== 0 || track.beatGridConfirmed === true);
+    if (!validGrid(outgoing) || !validGrid(incoming)) return 'beatmatch_invalid_grid';
+    if (outgoing.targetBpm !== undefined && Math.abs(outgoing.targetBpm - outgoing.bpm!) / outgoing.bpm! > 0.2 ||
+      incoming.targetBpm !== undefined && Math.abs(incoming.targetBpm - incoming.bpm!) / incoming.bpm! > 0.2) {
+      return 'beatmatch_tempo_limit';
+    }
+    if (target === undefined || incomingTarget === undefined) return 'beatmatch_invalid_grid';
+    const ramp = recommendedBeatmatchRampSeconds(outgoing, incoming);
+    if (ramp === undefined) return 'beatmatch_invalid_grid';
+    const midpoint = (target + incomingTarget) / 2;
+    if (Math.abs(midpoint - outgoing.bpm!) / outgoing.bpm! > 0.2 ||
+      Math.abs(midpoint - incoming.bpm!) / incoming.bpm! > 0.2) return 'beatmatch_tempo_limit';
+
+  }
+  return null;
+}
+
+export function projectCues(track: Track, elapsed: number, crucialOnly = false, timeOf: (cue: Cue) => number = cue => cueSeconds(cue, track)) {
+  const cues = track.cues.filter(cue => !crucialOnly || cue.crucial === true).map(cue => ({ note: cue.note, seconds: timeOf(cue) }))
     .sort((first, second) => first.seconds - second.seconds);
   const current = cues.filter(cue => cue.seconds <= elapsed).at(-1);
   const next = cues.find(cue => cue.seconds > elapsed);
@@ -54,6 +93,7 @@ interface Segment extends RoutineSegment {
   phase?: ClassPhase;
   phaseTrackIndex?: number;
   gainPoints?: GainPoint[];
+  tempoMap?: TempoPoint[];
 }
 
 interface Voice {
@@ -69,7 +109,7 @@ const initialState = (): PlayerState => ({
   holding: false, ducked: false, beepsMuted: false, error: null, flashSignal: 0,
 });
 
-export function createPlayer(): Player & { advance(): Promise<void>; previous(): Promise<void>; unload(): void; preparedProfile: ProfileLookup } {
+export function createPlayer(): Player & { advance(): Promise<void>; previous(): Promise<void>; returnToWalkIn(): Promise<void>; unload(): void; preparedProfile: ProfileLookup } {
   let routine: Routine | null = null;
   let classAudio: ClassAudio | undefined;
   let sourceTracks: Track[] = [];
@@ -114,6 +154,85 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   const position = () => running && context && !seeking ? checkpoint + Math.max(0, context.currentTime - anchor) : checkpoint;
   const ownerAt = (seconds: number) => segments.findLast(segment => segment.start <= seconds) ?? segments[0];
   const phaseOf = (segment?: Segment): ClassPhase => segment?.phase ?? 'routine';
+  const tempoMapForTrack = (index: number, plan = segments) => plan.find(segment =>
+    segment.kind === 'song' && segment.trackIndex === index)?.tempoMap;
+  const cueOffset = (cue: Cue, track: Track, segment?: Segment) => {
+    if (cue.anchor.kind === 'interval') return cue.anchor.seconds;
+    const sourceSeconds = cueSeconds(cue, track);
+    if (segment?.tempoMap) return tempoOutputAt(segment.tempoMap, sourceSeconds);
+    const ratio = track.targetBpm && track.bpm ? track.targetBpm / track.bpm : 1;
+    return cueSeconds(cue, track, ratio);
+  };
+  function applyTempoPlans(plan: Segment[]): void {
+    const offsets = plan.slice(1).map((segment, index) =>
+      segment.start - (plan[index]!.start + plan[index]!.duration));
+    const delays = new Map<Segment, number>();
+    const updateMaps = () => {
+      for (const [index, segment] of plan.entries()) {
+        if (segment.kind !== 'song') continue;
+        const track = sourceTracks[segment.trackIndex];
+        const sourceBpm = track.bpm;
+        const targetBpm = track.targetBpm ?? sourceBpm;
+        if (!sourceBpm || !targetBpm) {
+          segment.tempoMap = undefined;
+          if (!segment.fadeOut) segment.duration = track.duration;
+          continue;
+        }
+        const next = plan[index + 1];
+        const outgoing = next?.kind === 'song' ? next.beatmatch : undefined;
+        const incoming = segment.beatmatch;
+        if (sourceBpm === targetBpm && !incoming && !outgoing) {
+          segment.tempoMap = [{ outputSeconds: 0, inputSeconds: 0, rate: 1 }];
+          if (!segment.fadeOut) segment.duration = track.duration;
+          continue;
+        }
+        const cutDuration = segment.fadeOut ? segment.duration : undefined;
+        const mapped = trackTempoMap(track.duration, sourceBpm, targetBpm,
+          incoming ? {
+            startBpm: incoming.midpointBpm, endBpm: targetBpm,
+            waitSeconds: Math.max(0, incoming.overlapSeconds - (delays.get(segment) ?? 0)),
+            rampSeconds: incoming.rampSeconds,
+          } : undefined,
+          outgoing ? {
+            startBpm: targetBpm, endBpm: outgoing.midpointBpm, waitSeconds: 0,
+            rampSeconds: outgoing.rampSeconds, overlapSeconds: outgoing.overlapSeconds,
+          } : undefined, cutDuration);
+        segment.duration = mapped.duration;
+        segment.tempoMap = mapped.points;
+      }
+    };
+    const mod = (value: number, divisor: number) => ((value % divisor) + divisor) % divisor;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      updateMaps();
+      let changed = false;
+      for (let index = 0; index < plan.length - 1; index++) {
+        const outgoing = plan[index]!;
+        const incoming = plan[index + 1]!;
+        if (outgoing.kind !== 'song' || incoming.kind !== 'song' || !incoming.beatmatch) continue;
+        const outgoingTrack = sourceTracks[outgoing.trackIndex]!;
+        const incomingTrack = sourceTracks[incoming.trackIndex]!;
+        const map = outgoing.tempoMap;
+        if (!map || !outgoingTrack.bpm || !incomingTrack.bpm) throw new Error('beatmatch_invalid_grid');
+        const overlapStart = Math.max(0, outgoing.duration - incoming.beatmatch.overlapSeconds);
+        const outgoingPhase = (tempoInputAt(map, overlapStart) - outgoingTrack.firstBeat) * outgoingTrack.bpm / 60;
+        const incomingPhase = -incomingTrack.firstBeat * incomingTrack.bpm / 60;
+        const delay = mod(incomingPhase - outgoingPhase, 1) * 60 / incoming.beatmatch.midpointBpm;
+        if (!Number.isFinite(delay) || delay >= incoming.beatmatch.overlapSeconds) throw new Error('beatmatch_invalid_grid');
+        if (Math.abs((delays.get(incoming) ?? 0) - delay) > 0.005) changed = true;
+        delays.set(incoming, delay);
+      }
+      if (!changed) break;
+    }
+    updateMaps();
+    for (let index = 1; index < plan.length; index++) {
+      const previous = plan[index - 1]!;
+      const segment = plan[index]!;
+      const offset = previous.kind === 'song' && segment.kind === 'song' && segment.beatmatch
+        ? -segment.beatmatch.overlapSeconds + (delays.get(segment) ?? 0)
+        : offsets[index - 1]!;
+      segment.start = previous.start + previous.duration + offset;
+    }
+  }
   const nextPhase = (phase: ClassPhase): ClassPhase => {
     if (!classAudio) return 'finished';
     const phases = classPhases(classAudio);
@@ -170,6 +289,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       if (last?.kind === 'song' && last.trackIndex === routine.tracks.length - 1 && classAudio) {
         appendPhase(result, nextPhase('routine'), end(last), departureIndex);
       }
+      applyTempoPlans(result);
       return result;
     }
     if (phase === 'before' || phase === 'after') {
@@ -182,11 +302,12 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     const result: Segment[] = [];
     for (let offset = 0; offset < count; offset++) {
       const index = (firstIndex + offset) % playlist.tracks.length;
-      const duration = playlist.tracks[index].duration;
+      const duration = plannedTrackDuration(playlist.tracks[index]);
       const previous = result.at(-1);
       result.push({ kind: 'song', phase, phaseTrackIndex: index, trackIndex: base + index, duration,
         start: previous ? end(previous) - transitionOverlap(classAudio!.crossfade, previous.duration, duration) : start });
     }
+    applyTempoPlans(result);
     return result;
   }
 
@@ -237,14 +358,15 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     const elapsed = Math.min(current.duration, Math.max(0, seconds - current.start));
     const track = routine.tracks[current.trackIndex];
     const followingSong = segments.find(segment => segment.kind === 'song' && segment.trackIndex === current.trackIndex + 1);
-    const cues = current.kind === 'song' ? projectCues(track, elapsed, crucialOnly) : {
+    const cues = current.kind === 'song' ? projectCues(track, elapsed, crucialOnly, cue => cueOffset(cue, track, current)) : {
       currentCue: '', nextCue: '', nextCueIn: null as number | null,
     };
     let nextCueTrackTitle: string | null = null;
     if (!cues.nextCue) {
       for (let index = current.trackIndex + 1; index < routine.tracks.length; index++) {
         const followingTrack = routine.tracks[index];
-        const preview = projectCues(followingTrack, 0, crucialOnly);
+        const previewSegment = segments.find(segment => segment.kind === 'song' && segment.trackIndex === index);
+        const preview = projectCues(followingTrack, 0, crucialOnly, cue => cueOffset(cue, followingTrack, previewSegment));
         const note = preview.currentCue || preview.nextCue;
         if (!note) continue;
         const song = segments.find(segment => segment.kind === 'song' && segment.trackIndex === index);
@@ -414,7 +536,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
           const bytes = estimateRuntimePcm(track.duration);
           if (bytes > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
           makeRoom(bytes, position());
-          await decodeRuntimeAudio(() => blob.arrayBuffer(), bytes, 44100, decoded => {
+          const decoded = await decodeRuntimeAudio(() => blob.arrayBuffer(), bytes, 44100, decoded => {
             if (!Number.isFinite(decoded.duration) || decoded.duration <= 0 || decoded.duration > MAX_TRACK_SECONDS ||
               Math.abs(decoded.duration - track.duration) > 0.1) throw new Error('audio_duration_mismatch');
             if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 || !Number.isInteger(decoded.numberOfChannels) ||
@@ -422,6 +544,19 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
               throw new Error('audio_memory_limit');
             }
           }, decoded => { if (token === generation) buffers.set(index, decoded); });
+          if (token !== generation) return;
+          const tempo = tempoMapForTrack(index);
+          const tempoDuration = segments.find(segment => segment.kind === 'song' && segment.trackIndex === index)?.duration;
+          if (tempo && tempoDuration !== undefined && tempo.some(point => Math.abs(point.rate - 1) > 0.001)) {
+            const pcmBytes = decoded.length * decoded.numberOfChannels * 4;
+            const release = reserveRuntimePcm(pcmBytes * 3);
+            try {
+              const rendered = await renderPitchPreserved(decoded, tempo, tempoDuration);
+              if (token === generation) buffers.set(index, rendered);
+            } finally {
+              release();
+            }
+          }
         } catch (error) {
           if (optional && error instanceof Error && error.message === 'audio_memory_limit' &&
             !audible.has(index) && !(ownerAt(position())?.kind === 'song' && ownerAt(position())?.trackIndex === index)) continue;
@@ -583,7 +718,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   function segmentBeepOffsets(segment: Segment): number[] {
     if (!routine || phaseOf(segment) !== 'routine') return [];
     const track = routine.tracks[segment.trackIndex];
-    const cueOffsets = track.cues.filter(cue => cue.beep === true && (!crucialOnly || cue.crucial === true)).map(cue => cueSeconds(cue, track));
+    const cueOffsets = track.cues.filter(cue => cue.beep === true && (!crucialOnly || cue.crucial === true))
+      .map(cue => cueOffset(cue, track, segment));
     return beepOffsets(segment.duration, routine.beepEvery, routine.beepRemaining, routine.beepOnceRemaining, cueOffsets);
   }
 
@@ -593,7 +729,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     const offsets = new Set<number>();
     for (const cue of track.cues) {
       if (cue.flash !== true || (crucialOnly && cue.crucial !== true)) continue;
-      const seconds = cueSeconds(cue, track);
+      const seconds = cueOffset(cue, track, segment);
       if (!Number.isFinite(seconds)) continue;
       const offset = Math.round(seconds * 1e6) / 1e6;
       if (offset >= 0 && offset < segment.duration) offsets.add(offset);
@@ -900,6 +1036,15 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     else if (wasPaused) { state = { ...state, status: 'paused' }; emit(); }
   }
 
+  async function returnToWalkIn(): Promise<void> {
+    if (!ready || !routine || !classAudio?.walkIn?.tracks.length || disposed || pendingNext) return;
+    const wasRunning = running;
+    const wasPaused = state.status === 'paused';
+    rewindToWalkIn();
+    if (wasRunning) await play();
+    else if (wasPaused) { state = { ...state, status: 'paused' }; emit(); }
+  }
+
   // Jumps directly to an arbitrary routine track (e.g. tapping it in the Track order list),
   // anchored at the current elapsed clock so classElapsed/routineStart stay consistent.
   async function skipToTrack(index: number): Promise<void> {
@@ -1080,6 +1225,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       try {
         assertRuntimeDecoderAvailable(true);
         if (validateRoutine(routine).length) throw new Error('invalid_routine');
+        const tempoError = beatmatchPreparationError(routine);
+        if (tempoError) throw new Error(tempoError);
         const selectedAudio = audio === undefined ? routineClassAudio(routine) : audio;
         classAudio = selectedAudio === undefined ? undefined : snapshotClassAudio(selectedAudio);
         if (classAudio?.walkIn && classAudio.walkOut) {
@@ -1104,6 +1251,11 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
         sourceTracks = [...routine.tracks, ...classAudio?.walkIn?.tracks ?? [], ...classAudio?.walkOut?.tracks ?? []];
         if (sourceTracks.length > 100) throw new Error('invalid_routine');
         for (const track of sourceTracks) {
+          if (track.targetBpm !== undefined) {
+            if (track.bpm === undefined) throw new Error('beatmatch_invalid_grid');
+            const adjustment = Math.abs(track.targetBpm - track.bpm) / track.bpm;
+            if (adjustment > 0.2) throw new Error('beatmatch_tempo_limit');
+          }
           if (track.duration > MAX_TRACK_SECONDS) throw new Error('audio_duration_mismatch');
           if (estimateRuntimePcm(track.duration) > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
         }
@@ -1159,6 +1311,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     pause() { pauseWithError(); },
     stop: () => rewindTrack(),
     previous,
+    returnToWalkIn,
     next: requestNext,
     hold() {
       if (!ready || !routine || disposed || state.status === 'finished') return;

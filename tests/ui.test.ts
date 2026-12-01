@@ -1708,6 +1708,40 @@ describe('editor committed controls', () => {
     session.dispose();
   });
 
+  it('saves a distinct target BPM, updates live timing, and surfaces beatmatch blockers and ramp guidance', async () => {
+    const { routine, track, host, session, input, button } = await setup();
+    routine.tracks.push({ id: 'incoming', title: 'Incoming', duration: 30, bpm: 120, firstBeat: 2, bodyArea: '', cues: [] });
+    const target = input(t('targetBpm'));
+    expect(target.value).toBe('');
+    target.value = '100'; target.dispatchEvent(new Event('input'));
+    expect(track.bpm).toBe(120);
+    expect(track.targetBpm).toBe(100);
+    expect(host.querySelectorAll('.routine-duration')[0]!.querySelectorAll('p')[0]!.textContent).toContain('1:06');
+    expect(host.querySelectorAll('p').some(node => node.textContent === t('targetBpmPlanningOnly') && !node.hidden)).toBe(true);
+
+    const opener = button(t('afterTrack', { name: track.title }));
+    opener.click();
+    const panel = host.querySelectorAll('fieldset').find(node => node.id === `after-panel-${track.id}`)!;
+    const optIn = panel.querySelectorAll('input').find(node => node.type === 'checkbox')!;
+    expect(panel.querySelectorAll('label').some(node => node.textContent === t('beatmatchRamp'))).toBe(true);
+    optIn.checked = true; optIn.dispatchEvent(new Event('change'));
+    expect(track.after?.beatmatch).toBeDefined();
+    expect(panel.querySelectorAll('p').some(node => node.textContent === t('beatmatchRecommendation', { difference: '20', seconds: 12 }))).toBe(true);
+    expect(panel.querySelectorAll('p').some(node => node.textContent.includes(t('beatmatchConfirmZero')) && !node.hidden)).toBe(true);
+
+    const confirm = host.querySelectorAll('label').find(node => node.classList.contains('switch-label')
+      && node.children.some(child => child.textContent === t('confirmZeroFirstBeat')) )!.children[0]!;
+    confirm.checked = true; confirm.dispatchEvent(new Event('change'));
+    // Re-evaluate the live blocker list after the confirmation changes.
+    optIn.checked = false; optIn.dispatchEvent(new Event('change'));
+    optIn.checked = true; optIn.dispatchEvent(new Event('change'));
+    expect(track.beatGridConfirmed).toBe(true);
+    expect(panel.querySelectorAll('p').find(node => node.getAttribute('role') === 'alert' && !node.hidden)?.textContent ?? '')
+      .not.toContain(t('beatmatchConfirmZero'));
+    expect(panel.querySelectorAll('p').some(node => node.textContent === t('beatmatchPlanningOnly') && !node.hidden)).toBe(true);
+    session.dispose();
+  });
+
   it('keeps song details compact until explicit edit and separates tempo analysis from levels', async () => {
     const { host, session, button } = await setup();
     const facts = host.querySelectorAll('.track-facts')[0]!;

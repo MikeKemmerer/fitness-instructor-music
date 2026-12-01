@@ -14,6 +14,75 @@ function content(): RoutineContent {
 }
 
 describe('strict routine content boundary', () => {
+  it('retains v1 and v2 compatibility while accepting only v3 beatmatching fields', () => {
+    for (const schemaVersion of [1, 2] as const) {
+      const legacy = content();
+      legacy.schemaVersion = schemaVersion;
+      expect(parseRoutineContent(legacy)).toEqual(legacy);
+    }
+
+    for (const [targetBpm, rampSeconds] of [[40, 1], [220, 30]] as const) {
+      const v3 = content();
+      v3.schemaVersion = 3;
+      Object.assign(v3.tracks[0]!, {
+        targetBpm,
+        beatGridConfirmed: false,
+        after: { mode: 'none', beatmatch: { rampSeconds } },
+      });
+      expect(parseRoutineContent(v3)).toEqual(v3);
+    }
+    const recommended = content();
+    recommended.schemaVersion = 3;
+    recommended.tracks[0]!.after = { mode: 'none', beatmatch: {} };
+    expect(parseRoutineContent(recommended)).toEqual(recommended);
+
+    for (const field of [
+      { targetBpm: 100 },
+      { beatGridConfirmed: true },
+      { after: { mode: 'none', beatmatch: {} } },
+    ]) {
+      for (const schemaVersion of [1, 2] as const) {
+        const legacy = content();
+        legacy.schemaVersion = schemaVersion;
+        Object.assign(legacy.tracks[0]!, field);
+        expect(() => parseRoutineContent(legacy)).toThrowError(expect.objectContaining({ status: 400, code: 'invalid_input' }));
+      }
+    }
+  });
+
+  it('rejects malformed v3 tempo and beatmatch fields without loosening allowlists', () => {
+    const invalidTracks = [
+      { targetBpm: 39 }, { targetBpm: 221 }, { targetBpm: NaN }, { targetBpm: Infinity },
+      { targetBpm: '100' }, { beatGridConfirmed: 1 }, { beatGridConfirmed: null },
+      { after: { mode: 'none', beatmatch: null } },
+      { after: { mode: 'none', beatmatch: { rampSeconds: 0.99 } } },
+      { after: { mode: 'none', beatmatch: { rampSeconds: 30.01 } } },
+      { after: { mode: 'none', beatmatch: { rampSeconds: Infinity } } },
+      { after: { mode: 'none', beatmatch: { rampSeconds: '4' } } },
+      { after: { mode: 'none', beatmatch: { rampSeconds: 4, extra: true } } },
+      { after: { mode: 'none', beatmatch: {}, unknown: true } },
+    ];
+    for (const fields of invalidTracks) {
+      const v3 = content();
+      v3.schemaVersion = 3;
+      Object.assign(v3.tracks[0]!, fields);
+      expect(() => parseRoutineContent(v3)).toThrowError(expect.objectContaining({ status: 400, code: 'invalid_input' }));
+    }
+  });
+
+  it('does not allow routine v3 settings to leak into linked playlist tracks', () => {
+    for (const fields of [
+      { targetBpm: 100 },
+      { beatGridConfirmed: true },
+      { after: { mode: 'none', beatmatch: {} } },
+    ]) {
+      const v3 = content();
+      v3.schemaVersion = 3;
+      v3.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [Object.assign({ ...v3.tracks[0]! }, fields)] } };
+      expect(() => parseRoutineContent(v3)).toThrowError(expect.objectContaining({ status: 400, code: 'invalid_input' }));
+    }
+  });
+
   it('round-trips optional playlist link provenance and rejects malformed or extra source fields', () => {
     const raw = content(); raw.schemaVersion = 2;
     raw.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [{ ...raw.tracks[0]!, id: 'arrival-entry', cues: [] }],
@@ -328,7 +397,7 @@ describe('nested runtime validation', () => {
     ['null anchor', () => ({ ...content(), tracks: [{ ...content().tracks[0], cues: [{ ...content().tracks[0].cues[0], anchor: null }] }] })],
     ['unexpected anchor fields', () => ({ ...content(), tracks: [{ ...content().tracks[0], cues: [{ ...content().tracks[0].cues[0], anchor: { kind: 'timestamp', seconds: 0, count: 1 } }] }] })],
     ['string name', () => ({ ...content(), name: { trim: () => 'fake' } })],
-    ['unsupported schema', () => ({ ...content(), schemaVersion: 3 })],
+    ['unsupported schema', () => ({ ...content(), schemaVersion: 4 })],
     ['string schema', () => ({ ...content(), schemaVersion: '1' })],
     ['boxed number', () => ({ ...content(), crossfade: new Number(2) })],
     ['bigint timing', () => ({ ...content(), beepEvery: 1n })],

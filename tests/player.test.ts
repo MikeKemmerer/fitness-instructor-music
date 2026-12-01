@@ -5,11 +5,13 @@ import { resolve } from 'node:path';
 
 // Vite's /@fs/ route requires forward slashes; resolve() returns backslashes on Windows.
 const fsImportPath = (path: string) => resolve(path).replaceAll('\\', '/');
-import { beepOffsets, createPlayer, projectCues, transitionOverlap } from '../frontend/src/player';
+import { beatmatchPreparationError, beepOffsets, createPlayer, projectCues, transitionOverlap } from '../frontend/src/player';
 import { newRoutine, type Cue, type Filler, type FillerRecording, type Track } from '../shared/routine';
 import type { Player, PlayerState } from '../shared/player-contract';
 import { newMusicPlaylist, routineClassAudio, type ClassAudio } from '../shared/class-plan';
 import { estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, runtimePcmBytes } from '../frontend/src/native-audio';
+import { planBeatmatchTransition } from '../frontend/src/routine-timing';
+import { tempoInputAt, trackTempoMap } from '../frontend/src/tempo-stretch';
 
 const storage = vi.hoisted(() => ({
   ready: true, durations: [12, 10, 14], decoded: [] as number[], missing: new Set<string>(),
@@ -19,6 +21,11 @@ const storage = vi.hoisted(() => ({
   profiles: new Map<string, import('../frontend/src/fade-profile').FadeProfile>(),
 }));
 const recording = vi.hoisted(() => ({ get: vi.fn(), blob: vi.fn(), requested: [] as Filler[] }));
+const tempoRenderer = vi.hoisted(() => ({ render: vi.fn() }));
+vi.mock('../frontend/src/tempo-stretch', async importOriginal => {
+  const original = await importOriginal<typeof import('../frontend/src/tempo-stretch')>();
+  return { ...original, renderPitchPreserved: tempoRenderer.render };
+});
 vi.mock('../frontend/src/filler-audio', async original => {
   const actual = await original<typeof import('../frontend/src/filler-audio')>();
   return { ...actual, getFillerBuffer: (...args: Parameters<typeof actual.getFillerBuffer>) => {
@@ -421,8 +428,78 @@ describe('local Web Audio player', () => {
     };
   };
 
+  it('leaves ordinary playback unchanged and blocks unconfirmed, missing, or invalid beatmatch grids', async () => {
+    const value = routine();
+    expect(beatmatchPreparationError(value)).toBeNull();
+    value.tracks[0].after = { mode: 'none', beatmatch: {} };
+    value.tracks[1].firstBeat = 0;
+    expect(beatmatchPreparationError(value)).toBe('beatmatch_invalid_grid');
+    value.tracks[1].beatGridConfirmed = true;
+    expect(beatmatchPreparationError(value)).toBeNull();
+    delete value.tracks[1].bpm;
+    expect(beatmatchPreparationError(value)).toBe('beatmatch_invalid_grid');
+    value.tracks[0].after = undefined;
+    value.tracks[0].targetBpm = 120;
+    delete value.tracks[0].bpm;
+    expect(beatmatchPreparationError(value)).toBe('beatmatch_invalid_grid');
+  });
+
+  it('blocks beatmatching across actual filler gaps and adjustments beyond the 20% limit', async () => {
+    const value = routine();
+    value.tracks[0].after = { mode: 'custom', beatmatch: {},
+      filler: { mode: 'timed', seconds: 2, bpm: 100, sound: 'soft' } };
+    expect(beatmatchPreparationError(value)).toBe('beatmatch_filler_gap');
+    value.tracks[0].after = { mode: 'none', beatmatch: {} };
+    value.tracks[1].targetBpm = 150;
+    expect(beatmatchPreparationError(value)).toBe('beatmatch_tempo_limit');
+  });
+
+  it('prepares valid beatmatched routines for pitch-preserving playback', async () => {
+    const value = routine();
+    value.tracks[0].after = { mode: 'none', beatmatch: {} };
+    await expect(player.load(value)).resolves.toBeUndefined();
+    expect(state).toMatchObject({ status: 'idle', error: null });
+    expect(beatmatchPreparationError(value)).toBeNull();
+  });
+
+  it.each([
+    { outgoingBpm: 90, incomingBpm: 110, outgoingTarget: 95, incomingTarget: 115, firstOut: 0.37, firstIn: 2.5 },
+    { outgoingBpm: 128, incomingBpm: 140, outgoingTarget: 125, incomingTarget: 135, firstOut: 2.5, firstIn: 0.23 },
+  ])('aligns real player starts for varied beat grids and target tempos %#', async values => {
+    storage.durations = [60, 60, 60];
+    const value = routine();
+    value.crossfade = 2;
+    value.beepEvery = value.beepRemaining = 0;
+    value.tracks = value.tracks.map((item, index) => ({ ...item, duration: 60, cues: [] }));
+    value.tracks[0] = { ...value.tracks[0]!, bpm: values.outgoingBpm, targetBpm: values.outgoingTarget,
+      firstBeat: values.firstOut, after: { mode: 'none', beatmatch: {} } };
+    value.tracks[1] = { ...value.tracks[1]!, bpm: values.incomingBpm, targetBpm: values.incomingTarget,
+      firstBeat: values.firstIn };
+    tempoRenderer.render.mockImplementation(async (source: AudioBuffer, _points: unknown, duration: number) =>
+      ({ ...source, duration, length: Math.round(duration * 44100) }) as AudioBuffer);
+
+    await player.load(value);
+    expect(tempoRenderer.render).toHaveBeenCalledTimes(2);
+    await player.play();
+    const starts = MockContext.latest.sources.map(source => source.start.mock.calls[0]?.[0]).filter(Number.isFinite);
+    const midpoint = (values.outgoingTarget + values.incomingTarget) / 2;
+    const transition = planBeatmatchTransition(value.tracks[0]!, value.tracks[1]!, value.crossfade, 60, 60)!;
+    const outgoingMap = trackTempoMap(60, values.outgoingBpm, values.outgoingTarget, undefined, {
+      startBpm: values.outgoingTarget, endBpm: midpoint, waitSeconds: 0,
+      rampSeconds: transition.rampSeconds, overlapSeconds: transition.overlapSeconds,
+    });
+    const overlapStart = outgoingMap.duration - transition.overlapSeconds;
+    const phaseOut = (tempoInputAt(outgoingMap.points, overlapStart) - values.firstOut) * values.outgoingBpm / 60;
+    const phaseIn = -values.firstIn * values.incomingBpm / 60;
+    const delay = (((phaseIn - phaseOut) % 1) + 1) % 1 * 60 / midpoint;
+    expect(starts).toHaveLength(2);
+    expect(starts[1]).toBeCloseTo(overlapStart + delay, 2);
+    expect(starts[1]).toBeLessThan(outgoingMap.duration);
+  });
+
   beforeEach(() => {
     storage.durations = [12, 10, 14];
+    tempoRenderer.render.mockReset();
     recording.get.mockReset().mockResolvedValue({ duration: 16, length: 352800, numberOfChannels: 1, sampleRate: 22050 });
     recording.blob.mockReset();
     recording.requested = [];
@@ -739,6 +816,18 @@ describe('local Web Audio player', () => {
     expect(state).toMatchObject({ phase: 'routine', trackIndex: 0 });
     await player.previous!();
     expect(state).toMatchObject({ phase: 'walk-in', phaseTrackIndex: 0, elapsed: 0 });
+  });
+
+  it('returns to the start of walk-in music while preserving play and pause state', async () => {
+    await player.load(routine(), classAudio());
+    await player.skipToTrack!(1);
+    expect(state).toMatchObject({ phase: 'routine', trackIndex: 1, status: 'playing' });
+    await player.returnToWalkIn!();
+    expect(state).toMatchObject({ phase: 'walk-in', phaseTrackIndex: 0, elapsed: 0, status: 'playing' });
+
+    player.pause();
+    await player.returnToWalkIn!();
+    expect(state).toMatchObject({ phase: 'walk-in', phaseTrackIndex: 0, elapsed: 0, status: 'paused' });
   });
 
   it('skipToTrack jumps directly to the tapped track and starts playing', async () => {

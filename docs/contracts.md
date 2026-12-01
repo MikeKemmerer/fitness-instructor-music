@@ -1,5 +1,34 @@
 # Initial Rehearsal Contract
 
+## Routine Tempo and Beatmatching (Routine Schema v3)
+
+New routines use schema v3; v1/v2 routines remain readable and retain their prior
+behavior. V3 adds `Track.targetBpm?: number` (40–220, defaulting to the unchanged
+source `Track.bpm`), `Track.beatGridConfirmed?: boolean`, and
+`Track.after.beatmatch?: { rampSeconds?: number }`. Presence of the `beatmatch`
+object opts that outgoing transition into beatmatching; omission disables it.
+`rampSeconds`, when supplied, is a finite 1–30 second per-transition override.
+These v3 fields are invalid on v1/v2 routines. Playlist schema and behavior are
+unchanged.
+
+Beatmatching is an opt-in direct overlap: the outgoing and incoming effective
+tempos meet at their arithmetic midpoint during a phase-aligned overlap. The
+outgoing track must reach the midpoint tempo by overlap start; the incoming
+track then ramps from the midpoint to its target. Effective tempo is
+`targetBpm ?? bpm`. The recommended incoming ramp uses the full outgoing/incoming
+effective-tempo spread relative to the lower tempo: for a nonzero spread,
+`clamp(roundToNearest0.5(4 + 40 × (spread / lowerTempo)), 4, 12)` seconds;
+equal tempos recommend 0 seconds. A manual override takes precedence over this
+recommendation.
+
+Beatmatching preparation must block when required beat data is missing or
+invalid, when `firstBeat` is zero and has not been explicitly confirmed with
+`beatGridConfirmed: true`, when either target tempo differs from its source BPM
+by more than 20%, or when the opted-in transition crosses an actual filler gap.
+These are preparation blockers, not routine-save errors: missing beat data and
+filler gaps alone do not make a routine invalid. Runtime preparation owns the
+blocker checks.
+
 ## Sweet Fades
 
 `Routine.crossfadeMode?: 'fixed' | 'sweet'` (missing = fixed; API and local stores accept the field). In sweet

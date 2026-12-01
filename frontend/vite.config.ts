@@ -42,7 +42,16 @@ export default defineConfig({
       writeFileSync(apiConfig, current.replace("export const API_ORIGIN = '';", `export const API_ORIGIN = '${apiOrigin}';`));
     },
   }],
-  build: { manifest: true },
+  build: {
+    manifest: true,
+    rollupOptions: {
+      output: {
+        // The service worker and hosting only allow public JavaScript under a .js extension.
+        assetFileNames: asset => (asset.names ?? []).some(name => name.endsWith('.mjs'))
+          ? 'assets/[name]-[hash].js' : 'assets/[name]-[hash][extname]',
+      },
+    },
+  },
   server: {
     host: '0.0.0.0',
     https,

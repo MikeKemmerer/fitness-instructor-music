@@ -31,6 +31,7 @@ export interface Player {
   pause(): void;
   stop(): void;
   previous?(): Promise<void>;
+  returnToWalkIn?(): Promise<void>;
   next(): Promise<void>;
   seek(seconds: number): Promise<void>;
   skipToTrack?(index: number): Promise<void>;

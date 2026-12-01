@@ -72,6 +72,7 @@ export function validateMusicPlaylist(playlist: MusicPlaylist): string[] {
   const errors = validateRoutine({ schemaVersion: playlist.schemaVersion, id: playlist.id, name: playlist.name,
     revision: playlist.revision, locked: playlist.locked, published: playlist.published, tracks: playlist.tracks,
     filler: { mode: 'none', seconds: 0, bpm: 100, sound: 'soft' }, crossfade: 0, beepEvery: 0, beepRemaining: 0 });
+  if (playlist.schemaVersion !== 1 && playlist.schemaVersion !== 2) errors.push('Unsupported schema');
   if (Object.keys(playlist).some(key => !['schemaVersion', 'id', 'name', 'revision', 'locked', 'published', 'tracks'].includes(key))) errors.push('Invalid playlist fields');
   if (Array.isArray(playlist.tracks) && playlist.tracks.some(track => !track || !Array.isArray(track.cues) || track.cues.length !== 0 || track.after !== undefined)) errors.push('Playlist entries cannot contain choreography');
   return errors;
