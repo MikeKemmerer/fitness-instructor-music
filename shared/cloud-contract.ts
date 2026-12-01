@@ -1,5 +1,8 @@
 import type { AudioAsset, Role, Routine } from './routine';
 
+export const CLOUD_SESSION_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
+export const CLOUD_SESSION_RENEWAL_WINDOW_MS = CLOUD_SESSION_DURATION_MS / 2;
+
 export interface CloudUser {
   id: string;
   username: string;

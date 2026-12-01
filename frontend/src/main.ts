@@ -836,7 +836,7 @@ const stop = iconButton(t('stop'), Square, () => { stopEditorAudio(); transportO
 const previous = iconButton(t('previous'), SkipBack, () => { stopEditorAudio(); void transportOperation.run(() => player.previous()); });
 const returnToWalkIn = iconButton(t('returnToWalkIn'), RotateCcw, () => {
   stopEditorAudio(); void transportOperation.run(() => player.returnToWalkIn());
-}, true);
+});
 const play = iconButton(t('play'), Play, () => {
   stopEditorAudio();
   if (transportOperation.pending || state.status === 'playing' || state.status === 'filler') {
@@ -851,7 +851,7 @@ const advance = iconButton(t('advancePhase', { phase: t('phaseRoutine') }), Arro
   if (!state.canAdvance || state.status === 'paused' || !player.advance || transportOperation.pending) return;
   stopEditorAudio(); void transportOperation.run(() => player.advance!());
 }, true);
-transport.append(stop, previous, returnToWalkIn, play, next, hold, continueButton, advance);
+transport.append(returnToWalkIn, stop, previous, play, next, hold, continueButton, advance);
 const practiceTools = element('div', 'practice-tools');
 const editCueToggle = iconButton(t('editCueTimes'), Pencil, () => {
   if (!cueEditing && !eligiblePracticeTrack()) return;

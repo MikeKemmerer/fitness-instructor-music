@@ -1,4 +1,4 @@
-import { cloudAccessAfterFailure, type CloudAccess, type CloudSession, type CloudUser } from '../../shared/cloud-contract';
+import { CLOUD_SESSION_RENEWAL_WINDOW_MS, cloudAccessAfterFailure, type CloudAccess, type CloudSession, type CloudUser } from '../../shared/cloud-contract';
 
 export type CloudIdentity = Pick<CloudUser, 'id' | 'authVersion' | 'role'>;
 export interface CloudContext {
@@ -184,6 +184,7 @@ export function createCloudClient(dependencies: CloudClientDependencies = {}) {
   let context: CloudContext = { access: 'signin-required', user: null, expiresAt: null };
   let csrfToken: string | null = null;
   let generation = 0;
+  let sessionRefresh: Promise<CloudContext> | null = null;
   let admissionGuard: () => void = () => {};
   const subscribers = new Set<(state: CloudContext) => void>();
   const getContext = (): CloudContext => ({ ...context, user: context.user ? { ...context.user } : null });
@@ -238,23 +239,29 @@ export function createCloudClient(dependencies: CloudClientDependencies = {}) {
     } else if (error.code === 'invalid_session') setAccess('signin-required');
   };
   const refreshSession = async (): Promise<CloudContext> => {
+    if (sessionRefresh) return sessionRefresh;
     assertAdmission();
     const version = generation;
-    try {
-      const session = await fetchCloudSession(fetcher, dependencies.timeoutMs, apiOrigin, storage);
-      assertAdmission();
-      if (version !== generation) throw new CloudRequestError('session_changed');
-      if (context.user && (context.user.id !== session.user.id || context.user.authVersion !== session.user.authVersion
-        || context.user.role !== session.user.role)) {
-        setAccess('signin-required');
-        throw new CloudRequestError('session_changed');
+    const refresh = (async () => {
+      try {
+        const session = await fetchCloudSession(fetcher, dependencies.timeoutMs, apiOrigin, storage);
+        assertAdmission();
+        if (version !== generation) throw new CloudRequestError('session_changed');
+        if (context.user && (context.user.id !== session.user.id || context.user.authVersion !== session.user.authVersion
+          || context.user.role !== session.user.role)) {
+          setAccess('signin-required');
+          throw new CloudRequestError('session_changed');
+        }
+        admitSession(session);
+        return getContext();
+      } catch (error) {
+        if (version === generation) applyFailure(error);
+        throw error;
       }
-      admitSession(session);
-      return getContext();
-    } catch (error) {
-      if (version === generation) applyFailure(error);
-      throw error;
-    }
+    })();
+    sessionRefresh = refresh;
+    try { return await refresh; }
+    finally { if (sessionRefresh === refresh) sessionRefresh = null; }
   };
   const request = async <Result = unknown>(path: string, options: RequestInit & { responseType?: 'blob' | 'json-response' } = {}): Promise<Result> => {
     const url = new URL(path, 'https://cloud.invalid');
@@ -262,6 +269,8 @@ export function createCloudClient(dependencies: CloudClientDependencies = {}) {
       || !url.pathname.startsWith('/api/') || /^\/api\/auth(?:\/|$)/i.test(url.pathname) || url.hash) {
       throw new CloudRequestError('invalid_cloud_path');
     }
+    if (context.access === 'online' && context.expiresAt !== null
+      && context.expiresAt - now() <= CLOUD_SESSION_RENEWAL_WINDOW_MS) await refreshSession();
     const assertIdentity = captureIdentity();
     if (context.expiresAt !== null && context.expiresAt <= now() && context.access === 'online') setAccess('signin-required');
     if (context.access !== 'online' || !csrfToken) {

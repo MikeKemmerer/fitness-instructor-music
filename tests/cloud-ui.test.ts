@@ -6,7 +6,7 @@ import { canEditCloudDraft, cloudErrorMessage, confirmCloudNavigation, recalledC
 import { hostedCloudSelectionKey, hostedIdentityMarker, hostedUserKey } from '../frontend/src/hosted-session';
 import { t } from '../frontend/src/i18n';
 import { newRoutine, reorderTrack, type FillerRecording, type Routine } from '../shared/routine';
-import type { CloudAsset, CloudRoutine, CloudSession, FillerAnalysis, LibraryMetadata } from '../shared/cloud-contract';
+import { CLOUD_SESSION_DURATION_MS, CLOUD_SESSION_RENEWAL_WINDOW_MS, type CloudAsset, type CloudRoutine, type CloudSession, type FillerAnalysis, type LibraryMetadata } from '../shared/cloud-contract';
 import type { PlayerState } from '../shared/player-contract';
 import { createClassLibrary, parseCloudPlaylist } from '../frontend/src/class-library';
 import type { ClassSetup, CloudMusicPlaylist } from '../shared/class-plan';
@@ -154,6 +154,34 @@ async function uploadHarness(bytes = 128) {
 afterEach(() => {
   if (typeof window !== 'undefined') window.dispatchEvent?.(new Event('pagehide'));
   vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
+});
+
+describe('sliding cloud sessions', () => {
+  it('renews a session before cloud activity inside its renewal window', async () => {
+    const now = 1_900_000_000_000;
+    const fetcher = vi.fn<typeof fetch>();
+    fetcher.mockImplementation(async input => String(input) === '/api/auth/session'
+      ? json({ ...session(), expiresAt: now + CLOUD_SESSION_DURATION_MS })
+      : json({ routines: [] }));
+    const client = createCloudClient({ fetch: fetcher, now: () => now });
+    client.admitSession({ ...session(), expiresAt: now + CLOUD_SESSION_RENEWAL_WINDOW_MS });
+
+    await client.request('/api/routines');
+
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['/api/auth/session', '/api/routines']);
+    expect(client.getContext().expiresAt).toBe(now + CLOUD_SESSION_DURATION_MS);
+  });
+
+  it('does not refresh sessions outside the renewal window', async () => {
+    const now = 1_900_000_000_000;
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(json({ routines: [] }));
+    const client = createCloudClient({ fetch: fetcher, now: () => now });
+    client.admitSession({ ...session(), expiresAt: now + CLOUD_SESSION_RENEWAL_WINDOW_MS + 1 });
+
+    await client.request('/api/routines');
+
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(['/api/routines']);
+  });
 });
 
 describe('uploaded audio manager adapters', () => {

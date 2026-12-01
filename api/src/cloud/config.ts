@@ -1,3 +1,5 @@
+import { CLOUD_SESSION_DURATION_MS, CLOUD_SESSION_RENEWAL_WINDOW_MS } from '../../../shared/cloud-contract';
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string) {
     super(code);
@@ -6,7 +8,8 @@ export class ApiError extends Error {
 
 export const LIMITS = Object.freeze({
   accounts: 32,
-  sessionMs: 12 * 60 * 60 * 1000,
+  sessionMs: CLOUD_SESSION_DURATION_MS,
+  sessionRenewalWindowMs: CLOUD_SESSION_RENEWAL_WINDOW_MS,
   uploadMs: 24 * 60 * 60 * 1000,
   chunkBytes: 2 * 1024 * 1024,
   assetBytes: 128 * 1024 * 1024,
