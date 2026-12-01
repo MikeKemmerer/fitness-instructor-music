@@ -533,17 +533,25 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
         if (token !== generation) return;
         if (!blob) throw new Error('missing_audio');
         try {
-          const bytes = estimateRuntimePcm(track.duration);
-          if (bytes > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
-          makeRoom(bytes, position());
-          const decoded = await decodeRuntimeAudio(() => blob.arrayBuffer(), bytes, 44100, decoded => {
-            if (!Number.isFinite(decoded.duration) || decoded.duration <= 0 || decoded.duration > MAX_TRACK_SECONDS ||
-              Math.abs(decoded.duration - track.duration) > 0.1) throw new Error('audio_duration_mismatch');
-            if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 || !Number.isInteger(decoded.numberOfChannels) ||
-              decoded.numberOfChannels < 1 || decoded.numberOfChannels > 2 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_BYTES) {
-              throw new Error('audio_memory_limit');
-            }
-          }, decoded => { if (token === generation) buffers.set(index, decoded); });
+          const decodeAtRate = (sampleRate: number) => {
+            const bytes = estimateRuntimePcm(track.duration, 2, sampleRate);
+            if (bytes > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
+            makeRoom(bytes, position());
+            return decodeRuntimeAudio(() => blob.arrayBuffer(), bytes, sampleRate, decoded => {
+              if (!Number.isFinite(decoded.duration) || decoded.duration <= 0 || decoded.duration > MAX_TRACK_SECONDS ||
+                Math.abs(decoded.duration - track.duration) > 0.1) throw new Error('audio_duration_mismatch');
+              if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 || !Number.isInteger(decoded.numberOfChannels) ||
+                decoded.numberOfChannels < 1 || decoded.numberOfChannels > 2 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_BYTES) {
+                throw new Error('audio_memory_limit');
+              }
+            }, decoded => { if (token === generation) buffers.set(index, decoded); });
+          };
+          let decoded: AudioBuffer;
+          try { decoded = await decodeAtRate(44100); }
+          catch (error) {
+            if (!(error instanceof Error) || error.message !== 'audio_memory_limit') throw error;
+            decoded = await decodeAtRate(22050);
+          }
           if (token !== generation) return;
           const tempo = tempoMapForTrack(index);
           const tempoDuration = segments.find(segment => segment.kind === 'song' && segment.trackIndex === index)?.duration;

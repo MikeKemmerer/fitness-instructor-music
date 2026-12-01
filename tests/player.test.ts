@@ -9,7 +9,7 @@ import { beatmatchPreparationError, beepOffsets, createPlayer, projectCues, tran
 import { newRoutine, type Cue, type Filler, type FillerRecording, type Track } from '../shared/routine';
 import type { Player, PlayerState } from '../shared/player-contract';
 import { newMusicPlaylist, routineClassAudio, type ClassAudio } from '../shared/class-plan';
-import { estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, runtimePcmBytes } from '../frontend/src/native-audio';
+import { estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, registerRuntimePcm, runtimePcmBytes } from '../frontend/src/native-audio';
 import { planBeatmatchTransition } from '../frontend/src/routine-timing';
 import { tempoInputAt, trackTempoMap } from '../frontend/src/tempo-stretch';
 
@@ -574,6 +574,32 @@ describe('local Web Audio player', () => {
     expect(state.phase).toBe('walk-out');
     await player.next();
     expect(state.status).toBe('finished');
+  });
+
+  it('uses a lower decode rate to start the routine when the walk-in leaves limited PCM headroom', async () => {
+    const sampleRates: number[] = [];
+    vi.stubGlobal('OfflineAudioContext', class {
+      constructor(_channels: number, _length: number, readonly sampleRate: number) {}
+      async decodeAudioData(bytes: ArrayBuffer) {
+        sampleRates.push(this.sampleRate);
+        const duration = new Uint8Array(bytes)[0]!;
+        return { duration, length: duration * this.sampleRate, numberOfChannels: 2, sampleRate: this.sampleRate };
+      }
+    });
+    storage.durations = [240, 240];
+    const value = routine();
+    value.tracks = [value.tracks[0]!];
+    const walkIn = { ...newMusicPlaylist(), tracks: [{ ...value.tracks[0]!, id: '1', cues: [] }] };
+    const releasePressure = registerRuntimePcm(() => [{
+      length: 120 * 1024 * 1024 / 4, numberOfChannels: 1,
+    } as AudioBuffer]);
+    try {
+      await player.load(value, { walkIn, crossfade: 0 });
+      await player.play();
+      await player.advance();
+      expect(state).toMatchObject({ phase: 'routine', status: 'playing', error: null });
+      expect(sampleRates).toEqual([44100, 22050]);
+    } finally { releasePressure(); }
   });
 
   it('sweet fades trim a quiet tail, blend the natural fade and overlap the next song lead-in', async () => {
