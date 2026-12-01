@@ -23,6 +23,7 @@
     "jspdf-autotable": "5.0.8",
     "lucide": "1.45.0",
     "ogg-opus-decoder": "1.7.5",
+    "signalsmith-stretch": "1.3.2",
     "web-audio-beat-detector": "8.2.39",
     "write-excel-file": "4.1.1"
   }

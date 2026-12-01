@@ -7,7 +7,7 @@ import '@fontsource/barlow-condensed/600.css';
 import './styles.css';
 import { ArrowRight, Bell, BellOff, Check, Copy, Hand, Headphones, ListMusic, LockKeyhole,
   Maximize2, Mic, Minimize2, Moon, MoveHorizontal, Pause, Pencil, Play, Plus, Save, Settings2, SkipBack, SkipForward, Square, Sun, UnlockKeyhole, X,
-  CloudUpload, Download, RefreshCw, Send, Trash2, Star, Minus, Ellipsis, ChevronDown, LogIn, LogOut } from 'lucide';
+  CloudUpload, Download, RefreshCw, Send, Trash2, Star, Minus, Ellipsis, ChevronDown, LogIn, LogOut, RotateCcw } from 'lucide';
 import { allRoutineTracks, cueSeconds, newRoutine, validateRoutine, type Cue, type Routine, type Track } from '../../shared/routine';
 import type { PlayerState } from '../../shared/player-contract';
 import { createPlayer } from './player';
@@ -834,6 +834,9 @@ const fillerState = element('p', 'filler-state');
 const transport = element('div', 'transport');
 const stop = iconButton(t('stop'), Square, () => { stopEditorAudio(); transportOperation.cancel(() => player.stop()); });
 const previous = iconButton(t('previous'), SkipBack, () => { stopEditorAudio(); void transportOperation.run(() => player.previous()); });
+const returnToWalkIn = iconButton(t('returnToWalkIn'), RotateCcw, () => {
+  stopEditorAudio(); void transportOperation.run(() => player.returnToWalkIn());
+}, true);
 const play = iconButton(t('play'), Play, () => {
   stopEditorAudio();
   if (transportOperation.pending || state.status === 'playing' || state.status === 'filler') {
@@ -848,7 +851,7 @@ const advance = iconButton(t('advancePhase', { phase: t('phaseRoutine') }), Arro
   if (!state.canAdvance || state.status === 'paused' || !player.advance || transportOperation.pending) return;
   stopEditorAudio(); void transportOperation.run(() => player.advance!());
 }, true);
-transport.append(stop, previous, play, next, hold, continueButton, advance);
+transport.append(stop, previous, returnToWalkIn, play, next, hold, continueButton, advance);
 const practiceTools = element('div', 'practice-tools');
 const editCueToggle = iconButton(t('editCueTimes'), Pencil, () => {
   if (!cueEditing && !eligiblePracticeTrack()) return;
@@ -2390,6 +2393,8 @@ function syncAvailability(): void {
   }
   for (const button of [play, stop]) button.disabled = !loaded && !transportOperation.pending;
   for (const button of [previous, next, hold, continueButton]) button.disabled = transportOperation.pending || !loaded;
+  returnToWalkIn.hidden = !preparedAudio?.walkIn?.tracks.length;
+  returnToWalkIn.disabled = transportOperation.pending || !loaded;
   if (state) {
     hold.disabled ||= state.holding || !['playing', 'filler'].includes(state.status);
     continueButton.disabled ||= state.status !== 'filler';

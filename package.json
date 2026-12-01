@@ -1,6 +1,6 @@
 {
   "name": "fitness-instructor-music",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.12.0" },

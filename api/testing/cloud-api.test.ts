@@ -420,16 +420,18 @@ describe('unified routine HTTP aggregate', () => {
     expect(hashBytes(bytes.body as Buffer)).toBe(assets[1]!.sha256);
   });
 
-  it.each(['save', 'lock'] as const)('rejects incoming v1 %s over a v2 head before quota or snapshot changes', async action => {
+  it.each([1, 2] as const)('rejects incoming v%s save/lock over a v3 head before quota or snapshot changes', async schemaVersion => {
     const { api, store, headers, input } = await unifiedFixture();
     const body = await api.routines.create(headers, input);
     const before = new Map(store.blobs);
-    body.routine.schemaVersion = 1;
+    body.routine.schemaVersion = schemaVersion;
     delete body.routine.sequence;
     delete body.media.arrival;
     delete body.media.departure;
-    await expect(api.routines.mutate(atRevision(headers, 1), body.routine.id, action, body))
-      .rejects.toMatchObject({ status: 409, code: 'routine_schema_downgrade' });
+    for (const action of ['save', 'lock'] as const) {
+      await expect(api.routines.mutate(atRevision(headers, 1), body.routine.id, action, body))
+        .rejects.toMatchObject({ status: 409, code: 'routine_schema_downgrade' });
+    }
     expect(store.blobs).toEqual(before);
   });
 

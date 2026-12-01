@@ -45,7 +45,7 @@ function inspect(directory, built = false) {
     const approvedAudio = entry.isFile() && licensedAudio(name);
     if (privatePath.test(name) && !approvedAudio) errors.push(`Private media/config in public assets: ${name}`);
     if (entry.isDirectory()) inspect(path, built);
-    else if (built && !approvedAudio && !approvedCodecs.has(name) && name !== 'frontend/dist/licenses/NotoSans-LICENSE.txt' && !/\.(html|js|css|json|webmanifest|png|svg|ico|woff2?|ttf|otf)$/.test(name)) errors.push(`Unapproved build asset: ${name}`);
+    else if (built && !approvedAudio && !approvedCodecs.has(name) && name !== 'frontend/dist/licenses/NotoSans-LICENSE.txt' && !/\.(html|m?js|css|json|webmanifest|png|svg|ico|woff2?|ttf|otf)$/.test(name)) errors.push(`Unapproved build asset: ${name}`);
   }
 }
 inspect(resolve(root, 'frontend/public'));

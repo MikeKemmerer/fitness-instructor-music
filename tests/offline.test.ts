@@ -1399,6 +1399,38 @@ describe('unified durable working copies', () => {
     expect(stores.routineWorkingCopies.size).toBe(0);
   });
 
+  it('preserves v3 tempo settings in working copies and prevents schema downgrade', async () => {
+    const value = envelope();
+    const asset = { id: 'asset', sha256: 'a'.repeat(64), bytes: 44, contentType: 'audio/wav' };
+    const track = (id: string, outgoing = false) => ({
+      id, title: id, duration: 20, bpm: 120, targetBpm: 124, beatGridConfirmed: true,
+      firstBeat: 0, cues: [], bodyArea: '',
+      ...(outgoing ? { after: { mode: 'inherit' as const, crossfadeMode: 'sweet' as const, beatmatch: { rampSeconds: 8 } } } : {}),
+    });
+    const tracks = [track('entry', true), track('next')];
+    value.routine.schemaVersion = 3;
+    value.routine.tracks = tracks;
+    value.media = { entry: asset, next: { ...asset, id: 'next' } };
+
+    const saved = await saveRoutineWorkingCopy(value, options);
+    expect(saved.envelope.routine.tracks).toEqual(tracks);
+    for (const schemaVersion of [1, 2] as const) {
+      const downgraded = structuredClone(saved.envelope);
+      for (const savedTrack of downgraded.routine.tracks) {
+        delete savedTrack.targetBpm;
+        delete savedTrack.beatGridConfirmed;
+        if (savedTrack.after) delete savedTrack.after.beatmatch;
+      }
+      await expect(saveRoutineWorkingCopy({ ...saved.envelope,
+        routine: { ...downgraded.routine, schemaVersion } },
+      { ...options, expectedLocalVersion: 1 })).rejects.toThrow('routine_conflict');
+    }
+
+    const forged = structuredClone(saved.envelope);
+    Object.assign(forged.routine.tracks[0]!.after!.beatmatch!, { token: 'synthetic' });
+    await expect(saveRoutineWorkingCopy(forged, { ...options, expectedLocalVersion: 1 })).rejects.toThrow('invalid_routine');
+  });
+
   it('saves linked playlist provenance without accepting undeclared fields', async () => {
     const value = envelope();
     const track = { id: 'arrival', title: 'Arrival', duration: 2, firstBeat: 0, cues: [], bodyArea: '' };

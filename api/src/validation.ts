@@ -86,10 +86,14 @@ function parseCue(value: unknown): Cue {
   };
 }
 
-function parseTrack(value: unknown): Track {
+function parseTrack(value: unknown, allowBeatmatching = false): Track {
   const fields = ['id', 'title', 'duration', 'firstBeat', 'cues', 'bodyArea'];
   const hasBpm = Object.prototype.hasOwnProperty.call(value, 'bpm');
   if (hasBpm) fields.push('bpm');
+  const hasTargetBpm = allowBeatmatching && Object.prototype.hasOwnProperty.call(value, 'targetBpm');
+  if (hasTargetBpm) fields.push('targetBpm');
+  const hasBeatGridConfirmed = allowBeatmatching && Object.prototype.hasOwnProperty.call(value, 'beatGridConfirmed');
+  if (hasBeatGridConfirmed) fields.push('beatGridConfirmed');
   const hasGain = Object.prototype.hasOwnProperty.call(value, 'gain');
   if (hasGain) fields.push('gain');
   const hasAfter = Object.prototype.hasOwnProperty.call(value, 'after');
@@ -100,14 +104,17 @@ function parseTrack(value: unknown): Track {
   return {
     id: text(track.id), title: text(track.title, 300), duration: number(track.duration),
     ...(hasArtist ? { artist: text(track.artist, 300, true) } : {}),
-    ...(hasBpm ? { bpm: number(track.bpm) } : {}), firstBeat: number(track.firstBeat),
+    ...(hasBpm ? { bpm: number(track.bpm) } : {}),
+    ...(hasTargetBpm ? { targetBpm: number(track.targetBpm) } : {}),
+    ...(hasBeatGridConfirmed ? { beatGridConfirmed: boolean(track.beatGridConfirmed) } : {}),
+    firstBeat: number(track.firstBeat),
     cues: array(track.cues, 1000).map(parseCue), bodyArea: text(track.bodyArea, 160, true),
     ...(hasGain ? { gain: number(track.gain) } : {}),
-    ...(hasAfter ? { after: parseTransition(track.after) } : {}),
+    ...(hasAfter ? { after: parseTransition(track.after, allowBeatmatching) } : {}),
   };
 }
 
-function parseTransition(value: unknown): TrackTransition {
+function parseTransition(value: unknown, allowBeatmatching = false): TrackTransition {
   if (typeof value !== 'object' || value === null) invalid();
   const descriptor = Object.getOwnPropertyDescriptor(value, 'mode');
   if (!descriptor || !('value' in descriptor)) invalid();
@@ -116,12 +123,19 @@ function parseTransition(value: unknown): TrackTransition {
   const hasStyle = Object.hasOwn(value, 'crossfadeMode');
   if (hasStyle) keys.push('crossfadeMode');
   const hasCrossfade = Object.prototype.hasOwnProperty.call(value, 'crossfade');
+  const hasBeatmatch = allowBeatmatching && Object.prototype.hasOwnProperty.call(value, 'beatmatch');
   if (mode === 'custom') { keys.push('filler'); if (hasCrossfade) keys.push('crossfade'); }
+  if (hasBeatmatch) keys.push('beatmatch');
   const fields = strictRecord(value, keys);
   const style = hasStyle ? { crossfadeMode: choice(fields.crossfadeMode, ['fixed', 'sweet', 'inherit'] as const) } : {};
-  if (mode !== 'custom') return { mode, ...style };
+  const beatmatch = hasBeatmatch ? (() => {
+    const settings = strictRecord(fields.beatmatch, Object.prototype.hasOwnProperty.call(fields.beatmatch, 'rampSeconds')
+      ? ['rampSeconds'] : []);
+    return { beatmatch: Object.hasOwn(settings, 'rampSeconds') ? { rampSeconds: number(settings.rampSeconds) } : {} };
+  })() : {};
+  if (mode !== 'custom') return { mode, ...style, ...beatmatch };
   return { mode, ...style, filler: parseFiller(fields.filler),
-    ...(hasCrossfade ? { crossfade: number(fields.crossfade) } : {}) };
+    ...(hasCrossfade ? { crossfade: number(fields.crossfade) } : {}), ...beatmatch };
 }
 
 export function parseFillerRecording(value: unknown): FillerRecording {
@@ -153,7 +167,7 @@ export function parseFiller(value: unknown): Filler {
 function parseRoutinePlaylist(input: unknown): RoutinePlaylist {
   const hasSource = Object.prototype.hasOwnProperty.call(input, 'source');
   const value = strictRecord(input, hasSource ? ['name', 'tracks', 'source'] : ['name', 'tracks']);
-  const playlist: RoutinePlaylist = { name: text(value.name), tracks: array(value.tracks, 100).map(parseTrack) };
+  const playlist: RoutinePlaylist = { name: text(value.name), tracks: array(value.tracks, 100).map(track => parseTrack(track)) };
   if (hasSource) {
     const keys = ['id', 'revision', 'published'];
     for (const key of ['location', 'contentHash']) if (Object.prototype.hasOwnProperty.call(value.source, key)) keys.push(key);
@@ -191,9 +205,11 @@ export function parseRoutineContent(input: unknown): RoutineContent {
     if (Object.prototype.hasOwnProperty.call(input, 'sequence')) fields.push('sequence');
     if (Object.prototype.hasOwnProperty.call(input, 'savedAt')) fields.push('savedAt');
     const value = strictRecord(input, fields);
-    if (value.schemaVersion !== 1 && value.schemaVersion !== 2) invalid();
+    if (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3) invalid();
+    const allowBeatmatching = value.schemaVersion === 3;
     const content: RoutineContent = {
-      schemaVersion: value.schemaVersion, name: text(value.name), tracks: array(value.tracks, 100).map(parseTrack),
+      schemaVersion: value.schemaVersion, name: text(value.name),
+      tracks: array(value.tracks, 100).map(track => parseTrack(track, allowBeatmatching)),
       filler: parseFiller(value.filler), crossfade: number(value.crossfade),
       beepEvery: number(value.beepEvery), beepRemaining: number(value.beepRemaining),
     };

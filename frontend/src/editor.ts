@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Check, GripVertical, Pause, Pencil, Play, Plus, ScanLine, Square, Trash2, ChevronsRight, Minus, Hand } from 'lucide';
-import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_MAX_FADE, DEFAULT_SWEET_SKIP_FADE, reorderTrack, trackFadeChoice, transitionAfter, validateRoutine, type Cue, type Filler, type FillerRecording, type Routine, type Track, type TrackTransition } from '../../shared/routine';
+import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_MAX_FADE, DEFAULT_SWEET_SKIP_FADE, recommendedBeatmatchRampSeconds, reorderTrack, trackFadeChoice, transitionAfter, validateRoutine, type Cue, type Filler, type FillerRecording, type Routine, type Track, type TrackTransition } from '../../shared/routine';
 import { routineTiming, usesSweetBoundary, type ProfileLookup } from './routine-timing';
 import type { FadeProfile } from './fade-profile';
 import type { AudioPreview, BpmEstimate, LoudnessEstimate, PreviewState } from '../../shared/preview-contract';
@@ -233,6 +233,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     const body = element('div', 'track-editor-body');
     const trackCurrent = () => current() && routine.tracks.includes(track);
     const trackEditable = () => editable() && trackCurrent();
+    let refreshBeatmatchStatus = () => {};
+    let syncGridConfirmation = () => {};
     const auditionControls = element('div', 'track-preview');
     auditionControls.setAttribute('role', 'group');
     auditionControls.setAttribute('aria-label', t('trackPreview', { name: track.title }));
@@ -402,16 +404,102 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       // Choosing custom filler means "play filler here", even when the routine default is off.
       if (track.after?.mode !== 'custom' && customFiller.mode === 'none') customFiller.mode = 'timed';
       let fade = track.after?.mode === 'custom' ? track.after.crossfade ?? routine.crossfade : routine.crossfade;
+      let beatmatchEnabled = track.after?.beatmatch !== undefined;
+      let rampSeconds = track.after?.beatmatch?.rampSeconds;
       const rule = element('div', 'after-track-rule');
       const afterError = element('p', 'field-error');
       afterError.id = `after-error-${track.id}`;
       afterError.setAttribute('role', 'alert');
       afterError.hidden = true;
-      const commit = () => {
+      let commit = () => {};
+      const beatmatchToggle = element('input');
+      beatmatchToggle.type = 'checkbox';
+      beatmatchToggle.checked = beatmatchEnabled;
+      beatmatchToggle.disabled = routine.schemaVersion !== 3;
+      const beatmatchLabel = element('label', 'switch-label');
+      beatmatchLabel.append(beatmatchToggle, element('span', '', t('beatmatchTransition')));
+      const schemaNote = element('p', 'muted', t('beatmatchRequiresV3'));
+      schemaNote.setAttribute('role', 'status');
+      beatmatchToggle.addEventListener('change', () => {
+        if (!trackEditable()) return;
+        beatmatchEnabled = beatmatchToggle.checked;
+        syncBeatmatch();
+        commit();
+      });
+      const beatmatchDetails = element('div', 'after-track-rule');
+      const rampHint = element('p', 'muted');
+      rampHint.setAttribute('role', 'status');
+      const beatmatchBlockers = element('p', 'field-error');
+      beatmatchBlockers.setAttribute('role', 'alert');
+      const beatmatchNotice = element('p', 'muted', t('beatmatchPlanningOnly'));
+      beatmatchNotice.setAttribute('role', 'status');
+      const rampInput = numberInput(rampSeconds ?? 1, 1, 30, value => {
+        if (!trackEditable()) return;
+        rampSeconds = rampInput.value.trim() ? value : undefined;
+        commit();
+      });
+      rampInput.required = false;
+      rampInput.value = rampSeconds === undefined ? '' : String(rampSeconds);
+      rampInput.addEventListener('change', commit);
+      rampInput.addEventListener('blur', commit);
+      const fillerActive = () => {
+        const selected = mode === 'custom' ? customFiller : mode === 'inherit'
+          ? transitionAfter(routine, routine.tracks.indexOf(track)).filler : { ...customFiller, mode: 'none' as const };
+        return selected.mode === 'hold' || selected.mode === 'timed' && selected.seconds > 0;
+      };
+      const syncBeatmatch = () => {
+        const nextTrack = routine.tracks[routine.tracks.indexOf(track) + 1];
+        const recommendation = nextTrack ? recommendedBeatmatchRampSeconds(track, nextTrack) : undefined;
+        const outgoingTempo = track.targetBpm ?? track.bpm;
+        const incomingTempo = nextTrack?.targetBpm ?? nextTrack?.bpm;
+        const difference = Number.isFinite(outgoingTempo) && Number.isFinite(incomingTempo)
+          ? Math.abs(outgoingTempo! - incomingTempo!) : undefined;
+        rampHint.textContent = recommendation === undefined || difference === undefined
+          ? t('beatmatchRecommendationUnavailable')
+          : t('beatmatchRecommendation', { seconds: recommendation, difference: formatNumber(difference) });
+        const blockers: string[] = [];
+        if (routine.schemaVersion !== 3) blockers.push(t('beatmatchRequiresV3'));
+        if (!nextTrack) blockers.push(t('beatmatchMissingNext'));
+        if (nextTrack) {
+          const validGrid = (candidate: Track) => Number.isFinite(candidate.bpm) && candidate.bpm! >= 40 && candidate.bpm! <= 220
+            && Number.isFinite(candidate.firstBeat) && candidate.firstBeat >= 0 && candidate.firstBeat < candidate.duration;
+          if (!validGrid(track) || !validGrid(nextTrack)) blockers.push(t('beatmatchMissingGrid'));
+          if ([track, nextTrack].some(candidate => candidate.firstBeat === 0 && candidate.beatGridConfirmed !== true)) {
+            blockers.push(t('beatmatchConfirmZero'));
+          }
+          const effective = (candidate: Track) => candidate.targetBpm ?? candidate.bpm;
+          const midpoint = (effective(track)! + effective(nextTrack)!) / 2;
+          const overLimit = [track, nextTrack].some(candidate => {
+            if (!Number.isFinite(candidate.bpm) || !candidate.bpm) return true;
+            const target = effective(candidate);
+            return target === undefined || Math.abs(target - candidate.bpm) / candidate.bpm > 0.2
+              || Math.abs(midpoint - candidate.bpm) / candidate.bpm > 0.2;
+          });
+          if (overLimit) blockers.push(t('beatmatchTempoLimit'));
+        }
+        if (fillerActive()) blockers.push(t('beatmatchFillerGap'));
+        beatmatchBlockers.textContent = blockers.join(' ');
+        beatmatchBlockers.hidden = !beatmatchEnabled || blockers.length === 0;
+        rampHint.hidden = !beatmatchEnabled;
+        rampInput.disabled = !beatmatchEnabled || !trackEditable();
+        beatmatchNotice.hidden = !beatmatchEnabled;
+        beatmatchDetails.hidden = !beatmatchEnabled;
+      };
+      refreshBeatmatchStatus = syncBeatmatch;
+      commit = () => {
         if (!trackEditable()) return;
         for (const node of afterPanel.querySelectorAll('[aria-invalid="true"]')) {
           node.removeAttribute('aria-invalid');
           node.removeAttribute('aria-describedby');
+        }
+        const badRamp = beatmatchEnabled && rampInput.value.trim() !== ''
+          && (!Number.isFinite(Number(rampInput.value)) || Number(rampInput.value) < 1 || Number(rampInput.value) > 30);
+        if (badRamp) {
+          rampInput.setAttribute('aria-invalid', 'true');
+          rampInput.setAttribute('aria-describedby', afterError.id);
+          if (afterError.textContent !== t('beatmatchRampInvalid')) afterError.textContent = t('beatmatchRampInvalid');
+          afterError.hidden = false;
+          return;
         }
         if (mode === 'custom' && validateRoutine({ ...routine, tracks: [], filler: customFiller, crossfade: fade }).length) {
           for (const input of rule.querySelectorAll<HTMLInputElement>('input')) {
@@ -426,25 +514,36 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
         }
         afterError.hidden = true;
         afterError.textContent = '';
-        const next: TrackTransition | undefined = mode === 'inherit' && style === 'inherit' ? undefined
-          : mode === 'custom' ? { mode, filler: structuredClone(customFiller), crossfade: fade, crossfadeMode: style }
-            : style === 'inherit' ? { mode } : { mode, crossfadeMode: style };
+        // `inherit` without a style override is not accepted by the shared v3 transition validator.
+        // Persist its current filler snapshot (or explicit no-gap) when adding the opt-in flag.
+        const storedMode = beatmatchEnabled && mode === 'inherit'
+          ? fillerActive() ? 'custom' : 'none' : mode;
+        const beatmatch = beatmatchEnabled ? { ...(rampSeconds === undefined ? {} : { rampSeconds }) } : undefined;
+        const next: TrackTransition | undefined = storedMode === 'inherit' && style === 'inherit' && !beatmatch ? undefined
+          : storedMode === 'custom' ? { mode: storedMode, filler: structuredClone(customFiller), crossfade: fade,
+            crossfadeMode: style, ...(beatmatch ? { beatmatch } : {}) }
+            : style === 'inherit' && !beatmatch ? { mode: storedMode }
+              : { mode: storedMode, ...(style === 'inherit' ? {} : { crossfadeMode: style }), ...(beatmatch ? { beatmatch } : {}) };
         if (JSON.stringify(next) !== JSON.stringify(track.after)) mutate(() => {
           if (next) track.after = next;
           else delete track.after;
         });
         syncAfterStatus();
+        syncBeatmatch();
       };
       const syncRule = () => {
         rule.replaceChildren();
         if (mode === 'custom') rule.append(fillerControls(customFiller, context.fillerRecordings ?? (() => []), commit, trackEditable),
           field(t('gapFadeSeconds'), numberInput(fade, 0, 12, value => { if (trackEditable()) { fade = value; commit(); } })));
+        beatmatchDetails.replaceChildren(field(t('beatmatchRamp'), rampInput), rampHint, beatmatchNotice);
+        syncBeatmatch();
       };
       const choice = selectInput(mode,
         (['inherit', 'none', 'custom'] as const).map(value => ({ value, label: t(value) })), value => {
           if (!trackEditable()) return;
           mode = value;
           syncRule();
+          syncBeatmatch();
           commit();
         });
       const styleField = element('fieldset', 'fade-style-options');
@@ -465,7 +564,10 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       styleHint.id = `fade-hint-${track.id}`;
       styleField.setAttribute('aria-describedby', styleHint.id);
       afterPanel.replaceChildren(element('legend', 'field-label', t('afterTrack', { name: track.title })),
-        field(t('exportAfter'), choice), rule, styleField, styleHint, afterError);
+        field(t('exportAfter'), choice), rule,
+        ...(index < routine.tracks.length - 1 ? routine.schemaVersion === 3
+          ? [beatmatchLabel, beatmatchDetails, beatmatchBlockers] : [schemaNote] : []),
+        styleField, styleHint, afterError);
       if (index === routine.tracks.length - 1) afterPanel.append(element('p', 'muted', t('dormantGap')));
       afterPanel.append(element('p', 'muted', t('afterPanelHint')));
       syncRule();
@@ -508,13 +610,17 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       const label = t(track.after?.mode === 'inherit' ? 'gapInherited' : active ? 'customGapActive' : custom && position === routine.tracks.length - 1 ? 'customGapInactive' : 'customGapDisabled', { name: track.title });
       if (afterLabel.textContent !== label) afterLabel.textContent = label;
       const style = track.after?.crossfadeMode;
-      afterDescription.hidden = !active && (!style || style === 'inherit');
+      const beatmatch = track.after?.beatmatch;
+      const nextTrack = routine.tracks[position + 1];
+      const recommendation = nextTrack ? recommendedBeatmatchRampSeconds(track, nextTrack) : undefined;
+      afterDescription.hidden = !active && (!style || style === 'inherit') && !beatmatch;
       if (!afterDescription.hidden) {
         const description = [active ? t('customGapDetails', {
           sound: filler.sound === 'recording' ? filler.recording?.name ?? t('customFillers') : t(filler.sound),
           mode: filler.mode === 'hold' ? t('openHold') : t('exportSeconds', { seconds: formatNumber(filler.seconds) }),
           gain: formatNumber((filler.gain ?? 1) * 100), fade: formatNumber(crossfade),
-        }) : '', style && style !== 'inherit' ? t(style === 'sweet' ? 'crossfadeSweet' : 'crossfadeFixed') : ''].filter(Boolean).join(' / ');
+        }) : '', style && style !== 'inherit' ? t(style === 'sweet' ? 'crossfadeSweet' : 'crossfadeFixed') : '',
+        beatmatch ? t('beatmatchActiveSummary', { seconds: beatmatch.rampSeconds ?? recommendation ?? 0 }) : ''].filter(Boolean).join(' / ');
         if (afterDescription.textContent !== description) afterDescription.textContent = description;
       }
     };
@@ -676,14 +782,43 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
         if (generation === detectionGeneration) { detecting = false; syncDetection(); }
       }
     })(); }, true);
-    const bpmInput = numberInput(track.bpm ?? Number.NaN, 40, 220, value => mutate(() => {
-      if (bpmInput.value.trim() === '') delete track.bpm; else track.bpm = value;
-      invalidateDetection(); updatePreviews();
-    }));
+    const bpmInput = numberInput(track.bpm ?? Number.NaN, 40, 220, value => {
+      mutate(() => {
+        if (bpmInput.value.trim() === '') delete track.bpm; else track.bpm = value;
+        invalidateDetection(); updatePreviews(); refreshTiming();
+      });
+      refreshBeatmatchStatus();
+    });
     bpmInput.required = false; bpmInput.value = track.bpm === undefined ? '' : String(track.bpm);
-    const firstBeatInput = numberInput(track.firstBeat, 0, track.duration, value => mutate(() => {
-      track.firstBeat = Math.round(value * 100) / 100; invalidateDetection(); updatePreviews();
-    }));
+    const targetBpmInput = numberInput(track.targetBpm ?? Number.NaN, 40, 220, value => {
+      mutate(() => {
+        if (targetBpmInput.value.trim() === '') delete track.targetBpm; else track.targetBpm = value;
+        refreshTiming();
+      });
+      refreshBeatmatchStatus();
+    });
+    targetBpmInput.required = false;
+    targetBpmInput.value = track.targetBpm === undefined ? '' : String(track.targetBpm);
+    const targetBpmNotice = element('p', 'muted');
+    targetBpmNotice.setAttribute('role', 'status');
+    const syncTargetBpmNotice = () => {
+      const target = track.targetBpm;
+      const source = track.bpm;
+      targetBpmNotice.hidden = target === undefined || !Number.isFinite(source) || source === 0 || target === source;
+      if (!targetBpmNotice.hidden) targetBpmNotice.textContent =
+        Math.abs(target! - source!) / source! > 0.2 ? t('targetBpmTempoLimit') : t('targetBpmPlanningOnly');
+    };
+    targetBpmInput.addEventListener('input', syncTargetBpmNotice);
+    bpmInput.addEventListener('input', syncTargetBpmNotice);
+    syncTargetBpmNotice();
+    refreshers.push(syncTargetBpmNotice);
+    const firstBeatInput = numberInput(track.firstBeat, 0, track.duration, value => {
+      mutate(() => {
+        track.firstBeat = Math.round(value * 100) / 100; invalidateDetection(); updatePreviews(); refreshTiming();
+      });
+      syncGridConfirmation();
+      refreshBeatmatchStatus();
+    });
     for (const input of [bpmInput, firstBeatInput]) {
       input.addEventListener('change', commitTiming);
       input.addEventListener('blur', commitTiming);
@@ -700,6 +835,9 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
         updatePreviews();
         orderRows(true);
       });
+      syncGridConfirmation();
+      syncTargetBpmNotice();
+      refreshBeatmatchStatus();
     }, true);
     const alternatives = element('select');
     alternatives.setAttribute('aria-label', t('bpmAlternative'));
@@ -714,6 +852,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     const setBpm = (value: number) => {
       if (!Number.isFinite(value) || value < 40 || value > 220) return;
       mutate(() => { track.bpm = Math.round(value * 10) / 10; bpmInput.value = String(track.bpm); invalidateDetection(); updatePreviews(); orderRows(true); });
+      syncTargetBpmNotice();
+      refreshBeatmatchStatus();
     };
     const tempoTools = element('div', 'action-row');
     tempoTools.append(iconButton(t('halfBpm'), Minus, () => { if (track.bpm !== undefined) setBpm(track.bpm / 2); }, true),
@@ -750,7 +890,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     grid.hidden = true;
     const facts = element('dl', 'track-facts');
     facts.setAttribute('aria-label', t('trackFacts', { name: track.title }));
-    const factValues = (['artist', 'bodyArea', 'bpm', 'firstBeatShort', 'levelShort'] as const).map(key => {
+    const factValues = (['artist', 'bodyArea', 'bpm', 'targetBpm', 'firstBeatShort', 'levelShort'] as const).map(key => {
       const value = element('dd');
       const group = element('div');
       group.append(element('dt', '', t(key)), value);
@@ -760,7 +900,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     let factSignature = '';
     const syncFacts = () => {
       const values = [track.artist?.trim() || '', track.bodyArea.trim(),
-        track.bpm === undefined ? '' : formatNumber(track.bpm), t('secondsValue', { seconds: formatNumber(track.firstBeat) }),
+        track.bpm === undefined ? '' : formatNumber(track.bpm), track.targetBpm === undefined ? '' : formatNumber(track.targetBpm),
+        t('secondsValue', { seconds: formatNumber(track.firstBeat) }),
         t('percent', { count: formatNumber((track.gain ?? 1) * 100) })];
       const signature = JSON.stringify(values);
       if (signature === factSignature) return;
@@ -803,8 +944,23 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     refreshers.push(() => {
       if (editingDetails && (routine.locked || routine.published || !(context.canEdit?.() ?? true))) setEditing(false);
     });
+    const gridConfirmed = element('input');
+    gridConfirmed.type = 'checkbox';
+    gridConfirmed.checked = track.beatGridConfirmed === true;
+    const gridConfirmation = element('label', 'switch-label');
+    gridConfirmation.append(gridConfirmed, element('span', '', t('confirmZeroFirstBeat')));
+    syncGridConfirmation = () => { gridConfirmation.hidden = track.firstBeat !== 0 && !gridConfirmed.checked; };
+    syncGridConfirmation();
+    gridConfirmed.addEventListener('change', () => mutate(() => {
+      if (gridConfirmed.checked) track.beatGridConfirmed = true;
+      else delete track.beatGridConfirmed;
+    }));
+    gridConfirmed.addEventListener('change', () => refreshBeatmatchStatus());
     const tempoFields = element('div', 'field-grid');
-    tempoFields.append(field(t('bpm'), bpmInput), field(t('firstBeat'), firstBeatInput));
+    tempoFields.append(field(t('bpm'), bpmInput),
+      ...(routine.schemaVersion === 3 ? [field(t('targetBpm'), targetBpmInput), targetBpmNotice] : []),
+      field(t('firstBeat'), firstBeatInput), gridConfirmation);
+    refreshers.push(syncGridConfirmation);
     const cueList = element('div', 'cue-editor');
     cueList.append(element('h3', '', t('cues')));
     const makeCueRow = (cue: Cue) => {
