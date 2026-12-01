@@ -735,7 +735,7 @@ describe('sign-in with real CloudApi handler and synthetic cookie/Blob stores', 
     const harness = { ...sessionHarness(), fetch: jar.fetch, client: createCloudClient({ fetch: jar.fetch }) };
     const stopAudio = vi.fn();
     harness.events.addEventListener(hostedInvalidationEvent, stopAudio);
-    expect(await establishHostedSession(harness)).toBe(true);
+    expect(await establishHostedSession(harness), JSON.stringify(jar.replies)).toBe(true);
     jar.fetch.mockClear();
     jar.replies.length = 0;
     return { ...harness, jar, stopAudio, username: 'instructor', password, useBearer: true };

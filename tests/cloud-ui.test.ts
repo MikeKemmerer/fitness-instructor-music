@@ -1752,8 +1752,11 @@ describe('parallel cloud downloads', () => {
       const blocked = Promise.allSettled([blocking]);
       const queued = libraryHarness();
       let now = Date.now();
-      queued.fetcher.mockImplementation(async (input, options) => String(input) === '/api/routines'
-        ? json({ error: 'session_expired' }, 401) : harness.fetcher(input, options));
+      queued.fetcher.mockImplementation(async (input, options) => {
+        const path = String(input);
+        if (path === '/api/routines' || path === '/api/auth/session') return json({ error: 'session_expired' }, 401);
+        return harness.fetcher(input, options);
+      });
       const client = createCloudClient({ fetch: queued.fetcher, now: () => now });
       client.admitSession(session());
       const library = createCloudLibrary({ ...queued, client });
