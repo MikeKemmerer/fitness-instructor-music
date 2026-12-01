@@ -73,7 +73,7 @@ vi.mock('../frontend/src/ui', async original => ({
 }));
 
 function session(role: CloudSession['user']['role'] = 'editor', id = 'instructor'): CloudSession {
-  return { user: { id, username: id, role, authVersion: 1 }, expiresAt: Date.now() + 3_600_000, csrfToken: 'memory-only-csrf' };
+  return { user: { id, username: id, role, authVersion: 1 }, expiresAt: Date.now() + CLOUD_SESSION_DURATION_MS, csrfToken: 'memory-only-csrf' };
 }
 
 function json(value: unknown, status = 200): Response {
