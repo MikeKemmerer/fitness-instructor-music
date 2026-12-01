@@ -63,7 +63,7 @@ export function createClassComposition(context: {
   const available = () => !disposed && !busy && !context.busy();
   const editable = () => available() && author() && !context.routine().locked && !context.routine().published && (context.editable?.() ?? true);
   const incomplete = () => phases.some(phase => choices.enabled[phase] && !context.routine().sequence?.[phase]);
-  const sequence = () => { const routine = context.routine(); routine.schemaVersion = 2; return routine.sequence ??= { crossfade: 2 }; };
+  const sequence = () => { const routine = context.routine(); routine.schemaVersion = Math.max(routine.schemaVersion, 2) as 2 | 3; return routine.sequence ??= { crossfade: 2 }; };
   const changed = () => { fingerprint = JSON.stringify(context.routine().sequence); context.changed(); syncControls(); };
   async function run(work: (signal: AbortSignal, assert: () => void) => Promise<void>) {
     if (!available()) return;

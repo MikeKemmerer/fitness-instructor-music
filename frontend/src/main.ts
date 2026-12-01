@@ -1573,7 +1573,7 @@ function nameRoutine(label: string, initial: string, action: (name: string) => P
 
 async function independentRoutine(source: Routine, name: string, media: CloudRoutine['media']): Promise<CloudRoutine> {
   const identity = hostedPilot ? captureCloudIdentity() : () => {};
-  const copy = duplicateDraft(source); copy.schemaVersion = 2; copy.name = name; delete copy.savedAt;
+  const copy = duplicateDraft(source); copy.schemaVersion = Math.max(copy.schemaVersion, 2) as 2 | 3; copy.name = name; delete copy.savedAt;
   const copiedMedia: CloudRoutine['media'] = {};
   for (const track of allRoutineTracks(copy)) {
     const originalId = track.id;
@@ -1609,7 +1609,7 @@ async function openLegacyRoutine(selection: ClassSelection, confirmed = false): 
     const playlist = resolved.audio[phase];
     if (playlist?.tracks.length) sequence[phase] = { name: playlist.name, tracks: structuredClone(playlist.tracks), source: selection.setup[phase] };
   }
-  const snapshot = await independentRoutine({ ...resolved.routine, sequence, schemaVersion: 2 }, selection.setup.name, resolved.media ?? resolved.envelope?.media ?? {});
+  const snapshot = await independentRoutine({ ...resolved.routine, sequence, schemaVersion: Math.max(resolved.routine.schemaVersion, 2) as 2 | 3 }, selection.setup.name, resolved.media ?? resolved.envelope?.media ?? {});
   clearCloudSelection(); draft = snapshot.routine; draftMedia = snapshot.media; selectedClass = null;
   persistedRevision = null; dirty = true; routineOpen = true; chooserOpen = false; draftGeneration++; refreshDraft(true); requestPreparation();
 }
@@ -1884,7 +1884,7 @@ mediaLibrary = createMediaLibrary({ hosted: hostedPilot, cloud: cloudLibrary, pr
     { routine: draft, media: { ...cloudEnvelope?.media, ...draftMedia } },
     ...(playlistEditor?.currentMedia() ?? []),
     ...(loaded ? [{ routine: loaded, media: {} }] : []),
-    ...(loaded && preparedAudio ? [{ routine: { ...loaded, schemaVersion: 2 as const,
+    ...(loaded && preparedAudio ? [{ routine: { ...loaded, schemaVersion: Math.max(loaded.schemaVersion, 2) as 2 | 3,
       sequence: { crossfade: preparedAudio.crossfade, before: preparedAudio.before, after: preparedAudio.after } }, media: {} }] : []),
     ...[preparedAudio?.walkIn, preparedAudio?.walkOut].flatMap(playlist => playlist ? [{ playlist, media: {} }] : []),
   ],
