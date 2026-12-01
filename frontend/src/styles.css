@@ -467,16 +467,18 @@ input:invalid, input[aria-invalid='true'] { border-color: var(--error); }
   .after-track-controls { flex-wrap: wrap; }
   .after-track-status { flex-basis: 100%; }
 }
-.track-preview { position: sticky; inset-block-start: var(--editor-actions-height, 64px); z-index: 4; background: var(--background); display: grid; grid-template-columns: 44px minmax(0, 1fr) 11ch; gap: 4px 12px; align-items: center; padding-block: 8px; margin-block-end: 18px; border-block-end: 1px solid var(--border); }
+.track-preview { position: sticky; inset-block-start: var(--editor-actions-height, 64px); z-index: 4; background: var(--background); display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; padding-block: 8px; margin-block-end: 18px; border-block-end: 1px solid var(--border); }
 .track-preview .preview-status:empty { display: none; }
-.preview-clock { text-align: end; font-size: .8rem; white-space: nowrap; }
+.preview-clock { text-align: end; font-size: .8rem; white-space: nowrap; min-inline-size: 9ch; }
 .preview-timeline { min-inline-size: 0; }
 .preview-markers { position: relative; block-size: 32px; margin-inline: 12px; }
 .button.preview-cue-marker { position: absolute; inset-block-start: 0; inline-size: 24px; min-inline-size: 24px; block-size: 30px; min-block-size: 30px; padding: 4px; transform: translateX(-50%); background: var(--surface); border-color: var(--accent); touch-action: none; cursor: grab; }
 .preview-cue-marker.dragging { cursor: grabbing; background: var(--accent); color: var(--on-accent); }
 .preview-cue-marker svg { inline-size: 12px; block-size: 12px; }
 .preview-cue-marker:focus-visible, .preview-cue-marker:hover, .preview-cue-marker.dragging { z-index: 2; }
-.preview-add-cue { grid-column: 2 / -1; justify-self: end; max-inline-size: 100%; }
+.preview-add-cue { grid-column: 4; grid-row: 1; }
+.stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; align-items: center; }
+.stepper input { text-align: center; }
 .gain-control { min-inline-size: 0; margin-block-start: 16px; }
 .gain-control .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: center; }
 .gain-control .field-label { grid-column: 1 / -1; }

@@ -2139,7 +2139,7 @@ describe('cloud configuration and Blob-backed auth (in-process Blob fake, not Az
     const context = fixture();
     const { result, headers } = await context.login();
     expect(result.setCookie).toContain('Path=/; HttpOnly; Secure; SameSite=None');
-    expect(result.session.expiresAt).toBe(1900000000000 + 12 * 3600000);
+    expect(result.session.expiresAt).toBe(1900000000000 + LIMITS.sessionMs);
     const independent = new CloudAuth(context.store, context.env, () => 1900000000000);
     expect((await independent.authenticate(headers, true)).account.id).toBe('owner');
     const missingCsrf = new Headers(headers);
@@ -2177,8 +2177,26 @@ describe('cloud configuration and Blob-backed auth (in-process Blob fake, not Az
     await context.auth.logout(headers);
     await expect(context.auth.authenticate(headers)).rejects.toMatchObject({ status: 401 });
     const second = await context.login('editor');
-    context.advance(12 * 3600000);
+    context.advance(LIMITS.sessionMs);
     await expect(context.auth.authenticate(second.headers)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('renews active sessions at the sliding window and leaves them unchanged before it', async () => {
+    const context = fixture();
+    const api = new CloudApi(context.store, context.env, context.auth.now);
+    const { result, headers } = await context.login();
+    const early = await api.handle(request('auth/session', 'GET', headers));
+    expect(early.headers['set-cookie']).toBeUndefined();
+    expect(JSON.parse(String(early.body)).expiresAt).toBe(result.session.expiresAt);
+
+    context.advance(LIMITS.sessionMs - LIMITS.sessionRenewalWindowMs + 1);
+    const renewed = await api.handle(request('auth/session', 'GET', headers));
+    const session = JSON.parse(String(renewed.body));
+    expect(session.expiresAt).toBe(context.auth.now() + LIMITS.sessionMs);
+    expect(renewed.headers['set-cookie']).toContain(new Date(session.expiresAt).toUTCString());
+
+    context.advance(LIMITS.sessionRenewalWindowMs);
+    await expect(context.auth.authenticate(headers)).resolves.toMatchObject({ session: { expiresAt: session.expiresAt } });
   });
 
   it('requires the configured Origin on login and fails credentials uniformly', async () => {

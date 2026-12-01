@@ -105,6 +105,23 @@ export class CloudAuth {
     } };
   }
 
+  async renewSession(actor: Authenticated): Promise<{ session: CloudSession; setCookie?: string }> {
+    const now = this.now();
+    const record = await updateJson<SessionRecord>(this.store, actor.key,
+      () => { throw new ApiError(401, 'signin_required'); },
+      current => {
+        if (current.revoked || current.userId !== actor.account.id || current.stamp !== accountStamp(actor.account)
+          || !Number.isSafeInteger(current.expiresAt) || current.expiresAt <= now) {
+          throw new ApiError(401, 'signin_required');
+        }
+        return current.expiresAt - now > LIMITS.sessionRenewalWindowMs
+          ? current : { ...current, expiresAt: now + LIMITS.sessionMs };
+      });
+    const session = { ...actor.session, expiresAt: record.expiresAt };
+    return { session, ...(record.expiresAt > actor.session.expiresAt
+      ? { setCookie: cookie(actor.token, record.expiresAt) } : {}) };
+  }
+
   async throttle(username: string): Promise<void> {
     const now = this.now();
     const windowMs = 15 * 60 * 1000;

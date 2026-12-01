@@ -72,9 +72,9 @@ preparation failure; there is no normal manual Prepare step. Transfers use authe
 public music URLs. These unified changes await remote verification and a new
 release receipt; the earlier Azure deployment does not establish their availability.
 
-Server sessions last 12 hours. Ordinary expiry marks cloud access as requiring sign-in without stopping music, redirecting, purging downloads or disabling local class controls. Previously admitted prepared classes remain usable when offline or expired. Explicit sign-out or account switching is different: it invalidates other tabs and removes this app's private browser data. Offline copies cannot be remotely revoked. Keep the foreground app open during class; crash/reload recovery and real iPhone/Bluetooth reliability are not established by desktop tests.
+Server sessions last 30 days and slide forward another 30 days when the app checks the session with 15 days or less remaining. Active cloud requests trigger that check automatically. Ordinary expiry marks cloud access as requiring sign-in without stopping music, redirecting, purging downloads or disabling local class controls. Previously admitted prepared classes remain usable when offline or expired. Explicit sign-out or account switching is different: it invalidates other tabs and removes this app's private browser data. Offline copies cannot be remotely revoked. Keep the foreground app open during class; crash/reload recovery and real iPhone/Bluetooth reliability are not established by desktop tests.
 
-When a separate API origin requires a bearer fallback, it is kept in the current tab's session storage, not local storage. Other tabs may need their own sign-in; session storage remains accessible to scripts, unlike an HttpOnly cookie.
+When a separate API origin requires a bearer fallback, it is kept in the current tab's session storage, not local storage. Other tabs may need their own sign-in; session storage remains accessible to scripts, unlike an HttpOnly cookie, and an iOS PWA restart may still clear it and require sign-in.
 
 The standalone local build does not contact Azure or Plex and has no cloud login. Browser imports stay in this browser's IndexedDB; choosing a file does not upload it anywhere.
 

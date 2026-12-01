@@ -1711,11 +1711,17 @@ describe('editor committed controls', () => {
   it('saves a distinct target BPM, updates live timing, and surfaces beatmatch blockers and ramp guidance', async () => {
     const { routine, track, host, session, input, button } = await setup();
     routine.tracks.push({ id: 'incoming', title: 'Incoming', duration: 30, bpm: 120, firstBeat: 2, bodyArea: '', cues: [] });
-    const target = input(t('targetBpm'));
+    const target = host.querySelectorAll('input').find(node => node.id === `target-bpm-${track.id}`)!;
     expect(target.value).toBe('');
     target.value = '100'; target.dispatchEvent(new Event('input'));
     expect(track.bpm).toBe(120);
     expect(track.targetBpm).toBe(100);
+    host.querySelectorAll('button').find(node => node.title === t('increaseTargetBpm'))!.click();
+    expect(track.targetBpm).toBe(101);
+    host.querySelectorAll('button').find(node => node.title === t('decreaseTargetBpm'))!.click();
+    host.querySelectorAll('button').find(node => node.title === t('decreaseTargetBpm'))!.click();
+    expect(track.targetBpm).toBe(99);
+    target.value = '100'; target.dispatchEvent(new Event('input'));
     expect(host.querySelectorAll('.routine-duration')[0]!.querySelectorAll('p')[0]!.textContent).toContain('1:06');
     expect(host.querySelectorAll('p').some(node => node.textContent === t('targetBpmPlanningOnly') && !node.hidden)).toBe(true);
 
@@ -1739,6 +1745,17 @@ describe('editor committed controls', () => {
     expect(panel.querySelectorAll('p').find(node => node.getAttribute('role') === 'alert' && !node.hidden)?.textContent ?? '')
       .not.toContain(t('beatmatchConfirmZero'));
     expect(panel.querySelectorAll('p').some(node => node.textContent === t('beatmatchPlanningOnly') && !node.hidden)).toBe(true);
+    session.dispose();
+  });
+
+  it('lets a schema 2 routine set a playback BPM by upgrading it to schema 3', async () => {
+    const { routine, track, host, session } = await setup();
+    routine.schemaVersion = 2;
+    const target = host.querySelectorAll('input').find(node => node.id === `target-bpm-${track.id}`)!;
+    host.querySelectorAll('button').find(node => node.title === t('decreaseTargetBpm'))!.click();
+    expect(track.targetBpm).toBe(119);
+    expect(routine.schemaVersion).toBe(3);
+    expect(target.value).toBe('119');
     session.dispose();
   });
 

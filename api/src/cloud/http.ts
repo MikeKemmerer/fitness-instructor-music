@@ -182,7 +182,11 @@ export class CloudApi {
       const actor = await this.auth.authenticate(request.headers, writing);
       const accountBucket = createHash('sha256').update(actor.account.id).digest()[0]! % 64;
       await this.traffic(`account-${accountBucket}`, 240);
-      if (parts.join('/') === 'auth/session' && method === 'GET') return json(actor.session);
+      if (parts.join('/') === 'auth/session' && method === 'GET') {
+        this.auth.origin(request.headers);
+        const renewed = await this.auth.renewSession(actor);
+        return json(renewed.session, 200, renewed.setCookie ? { 'set-cookie': renewed.setCookie } : {});
+      }
       if (parts.join('/') === 'auth/logout' && method === 'POST') {
         await emptyBody(request);
         await this.auth.logout(request.headers);

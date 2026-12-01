@@ -415,11 +415,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       const beatmatchToggle = element('input');
       beatmatchToggle.type = 'checkbox';
       beatmatchToggle.checked = beatmatchEnabled;
-      beatmatchToggle.disabled = routine.schemaVersion !== 3;
       const beatmatchLabel = element('label', 'switch-label');
       beatmatchLabel.append(beatmatchToggle, element('span', '', t('beatmatchTransition')));
-      const schemaNote = element('p', 'muted', t('beatmatchRequiresV3'));
-      schemaNote.setAttribute('role', 'status');
       beatmatchToggle.addEventListener('change', () => {
         if (!trackEditable()) return;
         beatmatchEnabled = beatmatchToggle.checked;
@@ -458,7 +455,6 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
           ? t('beatmatchRecommendationUnavailable')
           : t('beatmatchRecommendation', { seconds: recommendation, difference: formatNumber(difference) });
         const blockers: string[] = [];
-        if (routine.schemaVersion !== 3) blockers.push(t('beatmatchRequiresV3'));
         if (!nextTrack) blockers.push(t('beatmatchMissingNext'));
         if (nextTrack) {
           const validGrid = (candidate: Track) => Number.isFinite(candidate.bpm) && candidate.bpm! >= 40 && candidate.bpm! <= 220
@@ -527,6 +523,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
         if (JSON.stringify(next) !== JSON.stringify(track.after)) mutate(() => {
           if (next) track.after = next;
           else delete track.after;
+          if (beatmatch) routine.schemaVersion = 3;
         });
         syncAfterStatus();
         syncBeatmatch();
@@ -565,8 +562,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       styleField.setAttribute('aria-describedby', styleHint.id);
       afterPanel.replaceChildren(element('legend', 'field-label', t('afterTrack', { name: track.title })),
         field(t('exportAfter'), choice), rule,
-        ...(index < routine.tracks.length - 1 ? routine.schemaVersion === 3
-          ? [beatmatchLabel, beatmatchDetails, beatmatchBlockers] : [schemaNote] : []),
+        ...(index < routine.tracks.length - 1 ? [beatmatchLabel, beatmatchDetails, beatmatchBlockers] : []),
         styleField, styleHint, afterError);
       if (index === routine.tracks.length - 1) afterPanel.append(element('p', 'muted', t('dormantGap')));
       afterPanel.append(element('p', 'muted', t('afterPanelHint')));
@@ -792,7 +788,12 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     bpmInput.required = false; bpmInput.value = track.bpm === undefined ? '' : String(track.bpm);
     const targetBpmInput = numberInput(track.targetBpm ?? Number.NaN, 40, 220, value => {
       mutate(() => {
-        if (targetBpmInput.value.trim() === '') delete track.targetBpm; else track.targetBpm = value;
+        if (targetBpmInput.value.trim() === '') delete track.targetBpm;
+        else {
+          track.targetBpm = value;
+          // Playback tempo fields exist only in schema 3; older routines upgrade on first use (never downgrade).
+          routine.schemaVersion = 3;
+        }
         refreshTiming();
       });
       refreshBeatmatchStatus();
@@ -956,9 +957,25 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       else delete track.beatGridConfirmed;
     }));
     gridConfirmed.addEventListener('change', () => refreshBeatmatchStatus());
+    const stepTargetBpm = (delta: number) => {
+      if (!trackEditable()) return;
+      const base = Number.isFinite(targetBpmInput.valueAsNumber) ? targetBpmInput.valueAsNumber : track.bpm;
+      if (base === undefined || !Number.isFinite(base)) return;
+      const next = Math.min(220, Math.max(40, Math.round((base + delta) * 100) / 100));
+      targetBpmInput.value = String(next);
+      targetBpmInput.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const targetBpmDown = iconButton(t('decreaseTargetBpm'), Minus, () => stepTargetBpm(-1));
+    const targetBpmUp = iconButton(t('increaseTargetBpm'), Plus, () => stepTargetBpm(1));
+    targetBpmInput.id = `target-bpm-${track.id}`;
+    const targetBpmLabel = element('label', 'field-label', t('targetBpmField'));
+    targetBpmLabel.htmlFor = targetBpmInput.id;
+    const targetBpmStepper = element('div', 'stepper');
+    targetBpmStepper.append(targetBpmDown, targetBpmInput, targetBpmUp);
+    const targetBpmField = element('div', 'field');
+    targetBpmField.append(targetBpmLabel, targetBpmStepper);
     const tempoFields = element('div', 'field-grid');
-    tempoFields.append(field(t('bpm'), bpmInput),
-      ...(routine.schemaVersion === 3 ? [field(t('targetBpm'), targetBpmInput), targetBpmNotice] : []),
+    tempoFields.append(field(t('bpm'), bpmInput), targetBpmField, targetBpmNotice,
       field(t('firstBeat'), firstBeatInput), gridConfirmation);
     refreshers.push(syncGridConfirmation);
     const cueList = element('div', 'cue-editor');
@@ -1097,7 +1114,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       rows.get(cue.id)!.note.select();
     };
     const addCue = iconButton(t('addCue'), Plus, insertCue, true);
-    const progressAdd = iconButton(t('addCue'), Plus, insertCue, true);
+    const progressAdd = iconButton(t('addCue'), Plus, insertCue);
     progressAdd.classList.add('preview-add-cue');
     auditionControls.append(progressAdd);
     syncMarkers();
