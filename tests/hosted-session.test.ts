@@ -12,10 +12,10 @@ import { startApplication } from '../frontend/src/bootstrap';
 import { preferenceKey } from '../frontend/src/theme';
 import { t } from '../frontend/src/i18n';
 import { CLOUD_TIMEOUT_MS, createCloudClient, parseCloudSession, type CloudContext } from '../frontend/src/cloud-client';
-import type { CloudSession } from '../shared/cloud-contract';
+import { CLOUD_SESSION_DURATION_MS, type CloudSession } from '../shared/cloud-contract';
 
 function principal(id = 'member-a', role: CloudSession['user']['role'] = 'owner', authVersion = 1): CloudSession {
-  return { user: { id, username: 'instructor', role, authVersion }, expiresAt: Date.now() + 60_000, csrfToken: 'test-csrf' };
+  return { user: { id, username: 'instructor', role, authVersion }, expiresAt: Date.now() + CLOUD_SESSION_DURATION_MS, csrfToken: 'test-csrf' };
 }
 
 const marker = (id = 'member-a', role: CloudSession['user']['role'] = 'owner', authVersion = 1) =>
@@ -427,15 +427,17 @@ describe('runtime cloud session isolation', () => {
   it('uses no heartbeat and gates an expired session only when a cloud request is attempted', async () => {
     vi.useFakeTimers();
     const harness = sessionHarness();
+    harness.fetch.mockResolvedValueOnce(response({ ...principal(), expiresAt: Date.now() + 60_000 }))
+      .mockResolvedValueOnce(response(null, 401));
     await establishHostedSession(harness);
     const assertLocal = harness.client.captureIdentity();
-    await vi.advanceTimersByTimeAsync(3_600_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(harness.fetch).toHaveBeenCalledOnce();
     expect(harness.replace).not.toHaveBeenCalled();
     await expect(harness.client.request('/api/routines')).rejects.toMatchObject({ code: 'signin_required' });
     expect(harness.client.getContext().access).toBe('signin-required');
     expect(assertLocal).not.toThrow();
-    expect(harness.fetch).toHaveBeenCalledOnce();
+    expect(harness.fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each(['/api/../signin.html', '/api/auth/logout', '/api/auth/session', '//external.invalid/api/routines',
