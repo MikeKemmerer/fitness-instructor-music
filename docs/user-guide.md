@@ -92,6 +92,12 @@ that library item only. Adding a song from the library copies its saved BPM, fir
 beat and level onto the new track as a snapshot, so re-scanning never changes tracks
 already in a routine or playlist. Unknown historical facts remain unknown. Preview
 loads only the selected audio; browsing metadata does not download the entire library.
+The icon-only **Refresh audio** loads all catalog pages, not the audio files.
+Songs and Fillers show **15 tracks per page** initially. At the bottom, use the
+previous/next arrows and **Tracks per page** (15, 25 or 50); this device remembers
+the choice for both lists. Search covers the full loaded catalog, not just the
+visible page. A failed refresh keeps the previous catalog. A visible notice
+identifies the safety limit if the catalog exceeds 2,048 entries.
 Metadata edits change future selections, not saved routine/playlist snapshots.
 Original filename and measured duration are read-only intake facts.
 

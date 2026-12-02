@@ -12,6 +12,11 @@
 .media-intake { margin-block: var(--space-2); }
 .media-intake input { flex: 1 1 200px; min-inline-size: 0; max-inline-size: 100%; }
 .media-table { margin-block: var(--space-2); }
+.media-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block: var(--space-3); }
+.media-pagination > .field { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
+.media-pagination select { inline-size: auto; min-block-size: 48px; }
+.media-pagination > .button { min-inline-size: 48px; min-block-size: 48px; }
+.media-page-range { font-variant-numeric: tabular-nums; }
 .media-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-2); border-block-end: 1px solid var(--border); padding-block: var(--space-1); min-inline-size: 0; }
 .media-main { flex: 1 1 12rem; min-inline-size: 0; display: grid; gap: 2px; }
 .media-title { overflow-wrap: anywhere; }

@@ -2078,6 +2078,7 @@ class AppNode extends EventTarget {
   get ownerDocument() { return document; }
   get firstChild() { return this.children[0] ?? null; }
   append(...children: AppNode[]) { for (const child of children) { child.remove(); this.children.push(child); } }
+  appendChild(child: AppNode) { this.append(child); return child; }
   after(...children: AppNode[]) {
     const parent = appNodes.find(node => node.children.includes(this));
     if (!parent) return;

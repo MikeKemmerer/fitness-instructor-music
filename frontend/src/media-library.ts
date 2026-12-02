@@ -1,4 +1,4 @@
-import { Check, CloudUpload, Pause, Pencil, Play, RefreshCw, ScanLine, Trash2, X } from 'lucide';
+import { Check, ChevronLeft, ChevronRight, CloudUpload, Pause, Pencil, Play, RefreshCw, ScanLine, Trash2, X } from 'lucide';
 import type { CloudRoutine, LibraryUsagePage, ManagedAudioItem } from '../../shared/cloud-contract';
 import type { CloudMusicPlaylist, MusicPlaylist } from '../../shared/class-plan';
 import type { AudioPreview } from '../../shared/preview-contract';
@@ -80,12 +80,21 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   const search = element('input'); search.type = 'search'; search.setAttribute('aria-label', t('searchAudio'));
   const status = element('p', 'media-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const rows = element('div', 'media-table'); rows.setAttribute('role', 'list'); rows.setAttribute('aria-label', t(kind === 'song' ? 'managedSongs' : 'managedFillers'));
+  rows.tabIndex = -1;
   const panel = element('div', 'media-panel'); panel.id = `managed-audio-${kind}`;
   const progress = element('progress'); progress.max = 100; progress.hidden = true; progress.setAttribute('aria-label', t('cloudWorking'));
   const files = element('input'); files.type = 'file'; files.multiple = true; files.accept = 'audio/*,.opus,.mp3,.m4a,.aac,.wav,.ogg,.flac,.webm';
   files.setAttribute('aria-label', t('audioChooseFiles'));
   let items: ManagedAudioItem[] = [];
-  let cursor: string | undefined;
+  const pageSizeKey = 'fitness-library-page-size';
+  const pageSizes = [15, 25, 50];
+  const savedPageSize = () => {
+    try { const value = Number(localStorage.getItem(pageSizeKey)); if (pageSizes.includes(value)) return value; } catch {}
+    return 15;
+  };
+  let pageSize = savedPageSize();
+  let pageIndex = 0;
+  let pageCount = 1;
   let loaded = false;
   let loadRequested = false;
   let disposed = false;
@@ -152,24 +161,61 @@ export function createMediaLibrary(context: MediaLibraryContext) {
       }
     }
   };
-  const load = async (transfer: CloudTransfer, assert: () => void, reset: boolean) => {
+  const load = async (transfer: CloudTransfer, assert: () => void) => {
     status.textContent = t('audioLoading');
-    const page = await context.cloud.managedPage(kind, reset ? undefined : cursor, transfer); assert();
-    if (!reset && page.cursor && page.cursor === cursor) throw new Error('cloud_invalid_response');
-    items = [...new Map([...(reset ? [] : items), ...page.items].map(item => [item.id, item])).values()].slice(0, 2048);
-    cursor = page.cursor; loaded = true;
+    const next = new Map<string, ManagedAudioItem>();
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let truncated = false;
+    do {
+      if (seen.size >= 128) throw new Error('cloud_invalid_response');
+      const page = await context.cloud.managedPage(kind, cursor, transfer); assert();
+      for (const item of page.items) {
+        if (next.size < 2048 || next.has(item.id)) next.set(item.id, item);
+        else truncated = true;
+      }
+      cursor = page.cursor;
+      if (cursor && seen.has(cursor)) throw new Error('cloud_invalid_response');
+      if (cursor) seen.add(cursor);
+      if (next.size >= 2048) { truncated ||= !!cursor; break; }
+    } while (cursor);
+    // Replace the catalog only after a successful refresh; a partial/error response keeps the old list.
+    items = [...next.values()]; loaded = true;
     context.catalog?.(items);
-    status.textContent = items.length >= 2048 ? t('audioPageLimit') : items.length ? '' : t('audioNoUploads');
+    status.textContent = truncated ? t('audioPageLimit') : items.length ? '' : t('audioNoUploads');
   };
   const refresh = () => {
     if (blocked() || globalThis.navigator?.onLine === false) return Promise.resolve();
     loadRequested = true;
-    return run(async (transfer, assert) => { stopPreview(); await load(transfer, assert, true); }, true);
+    return run(async (transfer, assert) => { stopPreview(); await load(transfer, assert); }, true);
   };
-  const refreshButton = iconButton(t('refreshAudio'), RefreshCw, () => { void refresh(); }, true);
-  const loadMore = () => { if (cursor) void run((transfer, assert) => load(transfer, assert, false)); };
-  const more = iconButton(t('moreAudio'), RefreshCw, loadMore, true);
-  const moreBottom = iconButton(t('moreAudio'), RefreshCw, loadMore, true);
+  const refreshButton = iconButton(t('refreshAudio'), RefreshCw, () => { void refresh(); });
+  const pagination = element('nav', 'media-pagination');
+  pagination.setAttribute('aria-label', t('audioPagination', { kind: t(kind === 'song' ? 'managedSongs' : 'managedFillers') }));
+  const pageRange = element('span', 'media-page-range'); pageRange.setAttribute('role', 'status');
+  const turnPage = (delta: number) => {
+    if (blocked() || pageIndex + delta < 0 || pageIndex + delta >= pageCount) return;
+    pageIndex += delta; render(); rows.focus();
+  };
+  const previous = iconButton(t('previousPage'), ChevronLeft, () => turnPage(-1));
+  const next = iconButton(t('nextPage'), ChevronRight, () => turnPage(1));
+  const pageSizeSelect = element('select'); pageSizeSelect.id = `audio-page-size-${kind}`;
+  for (const size of pageSizes) { const option = element('option', '', String(size)); option.value = String(size); pageSizeSelect.append(option); }
+  pageSizeSelect.value = String(pageSize);
+  const pageSizeField = field(t('tracksPerPage'), pageSizeSelect); pageSizeField.setAttribute('for', pageSizeSelect.id);
+  const changePageSize = (value: number) => {
+    if (!pageSizes.includes(value) || pageSize === value) return;
+    pageSize = value; pageSizeSelect.value = String(value); pageIndex = 0; render();
+  };
+  const syncPageSize = () => changePageSize(savedPageSize());
+  pageSizeSelect.addEventListener('change', () => {
+    if (blocked()) { pageSizeSelect.value = String(pageSize); return; }
+    changePageSize(Number(pageSizeSelect.value));
+    try { localStorage.setItem(pageSizeKey, String(pageSize)); window.dispatchEvent(new Event('library-page-size-change')); } catch {}
+  });
+  window.addEventListener('storage', syncPageSize);
+  window.addEventListener('library-page-size-change', syncPageSize);
+  pagination.append(previous, pageRange, next, pageSizeField);
   const pendingBatch = () => batch.some(entry => entry.phase !== 'done');
   const cancel = iconButton(t('cancel'), X, () => { controller?.abort(); stopPreview(); status.textContent = t(pendingBatch() ? 'audioBatchCancelled' : 'audioCheckIncomplete'); }, true);
   const openDialog = (label: string) => {
@@ -451,13 +497,13 @@ export function createMediaLibrary(context: MediaLibraryContext) {
         files.value = '';
         if (!transfer.signal?.aborted) {
           status.textContent = t('audioUploadMetadataFailed');
-          try { await load(transfer, assert, true); status.textContent = t('audioUploadMetadataFailed'); } catch { status.textContent = t('audioUploadMetadataFailed'); }
+          try { await load(transfer, assert); status.textContent = t('audioUploadMetadataFailed'); } catch { status.textContent = t('audioUploadMetadataFailed'); }
         }
         catalogChanged = true; return;
       }
       catalogChanged = true;
     }
-    await load(transfer, assert, true); status.textContent = t('audioBatchDone'); files.value = '';
+    await load(transfer, assert); status.textContent = t('audioBatchDone'); files.value = '';
   });
   const upload = iconButton(t('uploadAudio'), CloudUpload, () => {
     if (blocked() || !online() || !files.files?.length || pendingBatch()) return;
@@ -473,16 +519,15 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     const user = getCloudContext().user;
     const identity = JSON.stringify(user ? [user.id, user.authVersion, user.role] : null);
     if (owner !== identity) {
-      owner = identity; controller?.abort(); stopPreview(); closeDialog?.(); items = []; cursor = undefined; loaded = false; loadRequested = false; batch = []; files.value = '';
+      owner = identity; controller?.abort(); stopPreview(); closeDialog?.(); items = []; pageIndex = 0; loaded = false; loadRequested = false; batch = []; files.value = '';
       rows.replaceChildren();
     }
     root.hidden = !author();
     const unavailable = blocked() || !online();
-    more.disabled = unavailable;
-    moreBottom.disabled = unavailable;
+    previous.disabled = blocked() || pageIndex === 0;
+    next.disabled = blocked() || pageIndex + 1 >= pageCount;
+    pageSizeSelect.disabled = blocked();
     refreshButton.disabled = blocked() || globalThis.navigator?.onLine === false;
-    more.hidden = !cursor || items.length >= 2048;
-    moreBottom.hidden = more.hidden;
     files.disabled = unavailable || pendingBatch();
     upload.disabled = unavailable || !files.files?.length || pendingBatch();
     resume.hidden = !pendingBatch(); resume.disabled = unavailable;
@@ -503,11 +548,14 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   function render() {
     rows.replaceChildren();
     const query = search.value.trim().toLocaleLowerCase('en-US');
-    let matches = 0;
-    for (const item of items) {
+    const matches = items.filter(({ metadata }) => !query
+      || [metadata.title, metadata.artist, metadata.filename ?? ''].some(value => value.toLocaleLowerCase('en-US').includes(query)));
+    pageCount = Math.max(1, Math.ceil(matches.length / pageSize));
+    pageIndex = Math.min(pageIndex, pageCount - 1);
+    const start = pageIndex * pageSize;
+    pageRange.textContent = t('audioPageRange', { start: matches.length ? start + 1 : 0, end: Math.min(start + pageSize, matches.length), total: matches.length });
+    for (const item of matches.slice(start, start + pageSize)) {
       const metadata = item.metadata;
-      if (query && ![metadata.title, metadata.artist, metadata.filename ?? ''].some(value => value.toLocaleLowerCase('en-US').includes(query))) continue;
-      matches++;
       const row = element('div', 'media-row'); row.setAttribute('role', 'listitem');
       const main = element('div', 'media-main');
       main.append(element('strong', 'media-title', metadata.title || metadata.filename || t('untitledAudio')));
@@ -543,13 +591,13 @@ export function createMediaLibrary(context: MediaLibraryContext) {
       scan.disabled = editButton.disabled = deleteButton.disabled = blocked() || !online();
       controls.append(play, scan, editButton, deleteButton); row.append(controls); rows.append(row);
     }
-    if (!matches) rows.append(element('p', 'muted', t(loaded && !items.length ? 'audioNoUploads' : 'noAudioMatches')));
+    if (!matches.length) rows.append(element('p', 'muted', t(loaded && !items.length ? 'audioNoUploads' : 'noAudioMatches')));
     sync();
   }
-  search.addEventListener('input', render); files.addEventListener('change', sync);
-  const tools = element('div', 'media-tools'); tools.append(field(t('searchAudio'), search), refreshButton, more);
+  search.addEventListener('input', () => { pageIndex = 0; render(); }); files.addEventListener('change', sync);
+  const tools = element('search', 'media-tools'); tools.append(field(t('searchAudio'), search), refreshButton);
   const intake = element('div', 'media-intake'); intake.append(files, upload, resume, cancel);
-  panel.append(tools, rows, moreBottom, intake, progress, status); section.body.append(panel);
+  panel.append(tools, rows, pagination, intake, progress, status); section.body.append(panel);
   root.addEventListener('toggle', () => {
     if (!root.open) leave(); else { render(); if (!loaded) void refresh(); }
   });
@@ -564,5 +612,9 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   const unsubscribeIdentity = subscribeCloudSession(() => { sync(); if (!disposed) render(); });
   function leave() { controller?.abort(); stopPreview(); closeDialog?.(); }
   sync();
-  return { element: root, body: section.body, refresh, sync, leave, dispose() { leave(); disposed = true; unsubscribe(); unsubscribeIdentity(); items = []; batch = []; } };
+  return { element: root, body: section.body, refresh, sync, leave, dispose() {
+    leave(); disposed = true; unsubscribe(); unsubscribeIdentity();
+    window.removeEventListener('storage', syncPageSize); window.removeEventListener('library-page-size-change', syncPageSize);
+    items = []; batch = [];
+  } };
 }
