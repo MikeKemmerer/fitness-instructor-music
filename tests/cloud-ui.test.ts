@@ -2078,6 +2078,8 @@ class AppNode extends EventTarget {
   get ownerDocument() { return document; }
   get firstChild() { return this.children[0] ?? null; }
   append(...children: AppNode[]) { for (const child of children) { child.remove(); this.children.push(child); } }
+  appendChild(child: AppNode) { this.append(child); return child; }
+  prepend(...children: AppNode[]) { for (const child of [...children].reverse()) this.insertBefore(child, this.firstChild); }
   after(...children: AppNode[]) {
     const parent = appNodes.find(node => node.children.includes(this));
     if (!parent) return;
@@ -2123,7 +2125,8 @@ async function bootCloudApp(options: { role?: CloudSession['user']['role']; loca
   if (options.cached) rememberCloudSelection(store, account.user, { id: data.envelope.routine.id, revision: 1, published: data.envelope.routine.published });
   const root = new AppNode('div');
   const owner = Object.assign(new EventTarget(), { documentElement: new AppNode('html'), body: root,
-    createElement: (tag: string) => new AppNode(tag), querySelector: () => root });
+    createElement: (tag: string) => new AppNode(tag),
+    createElementNS: (_namespace: string, tag: string) => new AppNode(tag), querySelector: () => root });
   const navigate = vi.fn();
   const platform = Object.assign(new EventTarget(), { localStorage: store, location: { assign: navigate } });
   vi.stubGlobal('document', owner);
@@ -3002,13 +3005,12 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     expect(panel.hidden).toBe(false);
     const picker = manager.querySelectorAll('input').find(node => node.attributes.get('aria-label') === t('audioChooseFiles'))!;
     picker.files = [new File([app.data.blob], 'My_loop.wav', { type: 'audio/wav' })];
-    picker.dispatchEvent(new Event('change'));
     const importing = pending<FillerRecording>();
     const reading = pending<Blob>();
     appMocks.addFillerRecording.mockReturnValueOnce(importing.promise);
     appMocks.getFillerRecordingBlob.mockReturnValueOnce(reading.promise);
     expect(appMocks.addFillerRecording).not.toHaveBeenCalled();
-    button(t('uploadFillers')).click();
+    picker.dispatchEvent(new Event('change'));
     const feedback = manager.querySelector('.media-status')!;
     expect(feedback.textContent).toBe(t('audioBatchProgress', { current: 1, total: 1, name: picker.files[0]!.name }));
     expect(manager.querySelectorAll('progress')[0]!.hidden).toBe(true);
@@ -3053,11 +3055,10 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const panel = await openManagedFillers();
     const picker = panel.querySelectorAll('input').find(node => node.attributes.get('aria-label') === t('audioChooseFiles'))!;
     picker.files = [new File([app.data.blob], 'Loop.wav', { type: 'audio/wav' })];
-    picker.dispatchEvent(new Event('change'));
     appMocks.addFillerRecording.mockResolvedValue({ id: 'local-filler', name: 'Loop', duration: 8, asset: app.data.asset });
     appMocks.getFillerRecordingBlob.mockResolvedValue(app.data.blob);
     app.server.writeStatus = 503;
-    button(t('uploadFillers')).click();
+    picker.dispatchEvent(new Event('change'));
     await vi.waitFor(() => expect(app.fetcher.mock.calls.some(([path, init]) => path === '/api/fillers' && init?.method === 'POST')).toBe(true));
     await vi.waitFor(() => expect(panel.getAttribute('aria-busy')).toBe('false'));
     expect(appMocks.removeFillerRecording).not.toHaveBeenCalled();
@@ -3121,10 +3122,9 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const panel = await openManagedFillers();
     const picker = panel.querySelectorAll('input').find(node => node.attributes.get('aria-label') === t('audioChooseFiles'))!;
     picker.files = [new File([app.data.blob], 'Loop.wav', { type: 'audio/wav' })];
-    picker.dispatchEvent(new Event('change'));
     const importing = pending<FillerRecording>();
     appMocks.addFillerRecording.mockReturnValue(importing.promise);
-    button(t('uploadFillers')).click();
+    picker.dispatchEvent(new Event('change'));
     await vi.waitFor(() => expect(appMocks.addFillerRecording).toHaveBeenCalledOnce());
     const feedback = panel.querySelector('.media-status')!;
     expect(feedback.textContent).toBe(t('audioBatchProgress', { current: 1, total: 1, name: picker.files[0]!.name }));

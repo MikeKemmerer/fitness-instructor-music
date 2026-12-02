@@ -1,8 +1,14 @@
 # Fitness Music Player: Current Workflows
 
-Version 0.3.1. Adds import timing/analysis fixes, recoverable routine deletion and
-reusable song cues on top of the 0.3.0 Library and compact routine changes, with
-remaining limits documented below.
+Version 0.3.2. Class Mode shows an approximate song waveform in the progress bar:
+taller bars indicate louder passages, the accent color marks played audio, and
+cue markers stay visible. It follows playback tempo and trimmed endings, works
+with offline audio, and cannot be tapped to seek during class. Fillers and
+forced-colors mode retain the plain progress bar. Audio quality is unchanged.
+Includes the 0.3.1 import, routine recovery and saved-cue improvements.
+Settings > Demos starts with **Disable demos** checked; an explicitly saved opt-in
+is preserved. Uncheck it to load the synthetic practice routine. Mobile Teach
+keeps **Start class** and omits the native Fullscreen button.
 This is not a claim that a given build is deployed. Use the Azure app and check its
 footer build timestamp for the installed release. Do not start a local preview or
 browser suite on this resource-limited workstation.
@@ -12,7 +18,7 @@ these changes; it is historical, not the current operating guide.
 
 ## Quick Recipes
 
-1. **Create:** Routines > New routine > name > Track order > Add track >
+1. **Create:** Routines > New routine menu > New routine > name > Track order > Add track >
    From audio library, From Plex or Import audio > order songs/add cues > choose phases and fillers > Save.
 2. **Duplicate:** open a routine > More actions > Duplicate to new routine > enter an independent name >
    edit the complete copy > Save. New routine is hidden while one is open.
@@ -33,7 +39,7 @@ There is no separate class name or Save class setup step.
 
 The routine chooser shows a cloud routine and its device working copy as one
 entry. Pending device edits are kept, not silently replaced by the cloud copy.
-Deleting a routine hides it; open **Deleted routines** in the chooser and select
+Deleting a routine hides it; open **Advanced > Deleted routines** in the chooser and select
 **Restore** to bring it back. Cloud restoration requires a connection. Retained
 previously deleted cloud routines can also appear here. Music is not removed.
 
@@ -60,7 +66,10 @@ The playlist list is the main view: a compact toolbar has search, **Refresh
 playlists**, **Import from Plex** (Plex mark with an import arrow), **New music
 playlist**, a sort picker (**Name A–Z** or **Recently saved**) and, for hosted
 owners/editors, a **Show playlists** filter (All / Cloud / Local). The sort and
-filter choice is remembered on this device. Tap a playlist row to expand its
+filter choice is remembered on this device. The two pickers share a row.
+New playlist stays available while editing; switching with unsaved edits offers
+Save, Discard changes or Cancel. Canceling a new playlist keeps the full catalog.
+Tap a playlist row to expand its
 editor inline below the row; tap the row again to fold it away without closing
 it. Toolbar buttons are icon-only with a hover tooltip and the same accessible
 name. The editor has Undo/Redo, Save and Close. Song rows show their number,
@@ -83,12 +92,24 @@ Expand **Library > Songs** (or **Fillers**) to manage uploaded audio. Songs and
 Fillers use matching collapsible sections, each with its own upload area (one file or a
 batch), search, and compact rows: title, artist, duration, **BPM** and **Level**,
 with Play/Pause, **Re-scan**, Edit and Delete icon buttons. Settings no longer has
-uploads. After an upload the app scans BPM and loudness once and saves them with the
+uploads. At the top, **Add song** offers Plex or device import; **Add filler** also
+offers **From audio library**. Choosing device files starts their upload, using the
+same source-menu experience as routine tracks. Interrupted uploads keep **Resume**.
+After an upload the app scans BPM and loudness once and saves them with the
 item ("Not scanned" appears until then); **Re-scan** replaces the saved values for
 that library item only. Adding a song from the library copies its saved BPM, first
-beat and level onto the new track as a snapshot, so re-scanning never changes tracks
+beat and level onto the new track as a snapshot. Re-scan shows a nonmodal progress
+popover in view, with indeterminate progress during analysis and a result that
+stays until dismissed. Cancel prevents the pending analysis from being saved.
+Re-scanning never changes tracks
 already in a routine or playlist. Unknown historical facts remain unknown. Preview
 loads only the selected audio; browsing metadata does not download the entire library.
+The icon-only **Refresh audio** loads all catalog pages, not the audio files.
+Songs and Fillers show **15 tracks per page** initially. At the bottom, use the
+previous/next arrows and **Tracks per page** (15, 25 or 50); this device remembers
+the choice for both lists. Search covers the full loaded catalog, not just the
+visible page. A failed refresh keeps the previous catalog. A visible notice
+identifies the safety limit if the catalog exceeds 2,048 entries.
 Metadata edits change future selections, not saved routine/playlist snapshots.
 Original filename and measured duration are read-only intake facts.
 
@@ -118,8 +139,8 @@ or replace the sounds in saved routines.
    Playlists has its own independent history. Undo changes content, not
    server revisions, locks, publication or media deletion. After Save, undo creates
    an unsaved edit against the current saved revision; Save again when ready.
-- **Routines > Recoverable drafts**, directly below the selected routine's header
-   metadata, lists this device's acknowledged recovery copies, including legacy
+- **Routines > Advanced > Recoverable drafts** when no routine is open (or directly
+   below an open routine's header metadata) lists this device's acknowledged recovery copies, including legacy
    recoveries. **Restore as new draft** never overwrites the original routine. Save
    the recovered draft explicitly; discard old copies only after reviewing them.
    Recovery survives ordinary reload/expiry, but sign-out/account switching purges
@@ -136,9 +157,9 @@ or replace the sounds in saved routines.
    menu for Draft/Published. Multiple choices are allowed: either choice within a group matches,
    both groups must match. An empty group shows no matches. Star a routine and use
    **Favorites only** to narrow the list; favorites currently belong to this browser
-   session, not a synchronized account preference. **Refresh cloud** shares that
-   single toolbar and fetches later metadata. Local and Cloud copies of the same
-   routine can still appear as separate rows; check their Location before opening.
+   session, not a synchronized account preference. **Refresh cloud** sits beside
+   Search and fetches later metadata. A Cloud routine and its device working copy
+   share one row.
 - Successful Open hides the chooser including filters. **Open different routine**
    opens a searchable dialog over the unchanged editor. Close or Escape cancels;
    opening another routine offers Save, Discard changes or Cancel when needed.
@@ -162,7 +183,8 @@ or replace the sounds in saved routines.
 
 ## 1. Create, Save And Share A Routine
 
-1. With no routine open, choose **Routines > New routine**. Enter the single
+1. With no routine open, use the **New routine** menu above the list to create a
+   blank routine or import a Plex playlist. For a blank routine, enter the single
    **Routine name** below Class sequence; its pencil focuses the name field and
    the prominent title follows it. To make a variant of an open routine, use
    **More actions > Duplicate to new routine** and enter a new name. The copy retains all enabled phases,

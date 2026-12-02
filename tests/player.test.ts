@@ -537,6 +537,62 @@ describe('local Web Audio player', () => {
 
   afterEach(() => { player.dispose(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+  it('reuses waveform samples while seeking, clears them for filler/unload, and follows the next song', async () => {
+    vi.stubGlobal('OfflineAudioContext', class {
+      async decodeAudioData(bytes: ArrayBuffer) {
+        const duration = new Uint8Array(bytes)[0];
+        storage.decoded.push(duration);
+        const samples = new Float32Array(duration * 44100).fill(1);
+        samples.fill(duration === 12 ? 0.25 : 0.5, 0, samples.length / 2);
+        const buffer = { duration, length: samples.length, sampleRate: 44100, numberOfChannels: 1,
+          getChannelData(): Float32Array<ArrayBuffer> {
+            if (MockContext.latest?.sources.some(source => Object.is(source.buffer, buffer))) throw new Error('waveform_read_after_acquisition');
+            return samples;
+          } };
+        return buffer;
+      }
+    });
+    const value = routine();
+    value.crossfade = 0;
+    value.filler = { mode: 'timed', seconds: 2, bpm: 100, sound: 'soft' };
+    await player.load(value);
+    const first = state.waveform!;
+    expect(first[0]).toBe(0.25);
+    expect(first.at(-1)).toBe(1);
+    const decoded = storage.decoded.length;
+    await player.seek(2);
+    expect(state.waveform).toBe(first);
+    expect(storage.decoded).toHaveLength(decoded);
+    await player.play();
+    await advance(10);
+    expect(state.status).toBe('filler');
+    expect(state.waveform).toBeUndefined();
+    await advance(12);
+    expect(state.trackIndex).toBe(1);
+    expect(state.waveform?.[0]).toBe(0.5);
+    expect(state.waveform).not.toBe(first);
+    player.unload();
+    expect(state.waveform).toBeUndefined();
+  });
+
+  it('uses the tempo-rendered buffer and its latency offset for the waveform', async () => {
+    tempoRenderer.render.mockImplementation(async (holder: { buffer: AudioBuffer | null }, _map: unknown, duration: number) => {
+      holder.buffer = null;
+      const length = Math.ceil((duration + 1) * 44100);
+      const samples = new Float32Array(length).fill(1);
+      samples.fill(0, 0, 44100);
+      samples.fill(0.25, 44100, Math.floor((1 + duration / 2) * 44100));
+      return { buffer: { length, duration: length / 44100, sampleRate: 44100, numberOfChannels: 1,
+        getChannelData: () => samples }, offset: 1 };
+    });
+    const value = routine();
+    value.tracks[0].targetBpm = 132;
+    await player.load(value);
+    expect(state.duration).toBeCloseTo(12 / 1.1, 2);
+    expect(state.waveform?.[0]).toBe(0.25);
+    expect(state.waveform?.at(-1)).toBe(1);
+  });
+
   const classAudio = (): ClassAudio => ({
     walkIn: { ...newMusicPlaylist(), tracks: routine().tracks.slice(0, 2).map(track => ({ ...track, cues: [] })) },
     walkOut: { ...newMusicPlaylist(), tracks: routine().tracks.slice(2).map(track => ({ ...track, cues: [] })) },

@@ -1,5 +1,21 @@
 # Initial Rehearsal Contract
 
+## Class progress waveform
+
+- Class Mode overlays a bounded, approximate RMS waveform on song progress, with
+  played/unplayed colors, a playhead and the existing cue markers. Practice keeps
+  its existing seeking surface; Class Mode remains non-seekable.
+- The player samples at most 128 bins x 512 frames x two channels from the
+  already-decoded playback buffer before a source acquires it, without copying
+  PCM or decoding additional audio. Tempo-render latency offsets and the actual segment duration (including
+  Sweet trimming) determine the sampled range. Channels contribute energy
+  separately, so opposite-phase stereo does not cancel.
+- Waveforms are cached by buffer and segment duration in a WeakMap, never
+  retaining extra audio buffers. Only a small immutable normalized array enters
+  PlayerState. No server, schema migration or uploaded media is involved; cached
+  audio works offline. Fillers, unavailable waveform data and forced-colors mode
+  retain the ordinary progress bar. Waveform failure cannot block playback.
+
 ## Import analysis, saved cues and recoverable routines
 
 - Song intake from device and Plex uses the same serial BPM/loudness analysis
@@ -480,6 +496,21 @@ API GET `/api/fillers` returns `{fillers:FillerRecording[]}` for owners/editors;
 Offline runtime exports `listFillerRecordings()`, `addFillerRecording(file:File,name?:string)`, `removeFillerRecording(id:string)`, `cacheFillerRecording(recording,blob)` and `getFillerRecordingBlob(recording)` from offline.ts. Local library removal retains bytes; cached cloud recordings do not automatically populate the local library. Fonda owns Settings UI/client library integration; Simmons offline/filler runtime; Pilates API. Lead shared contracts. No parallel cross-owner edits.
 
 ## Library Page And Song Analysis (v0.3.0)
+
+v0.3.2 UI additions: Songs/Fillers use the shared top source menu (device and
+Plex; Fillers also offers existing library audio), the existing resumable intake,
+and one icon-only catalog Refresh. Metadata pages are fetched serially with
+cycle/request bounds; a failed refresh retains the previous complete catalog.
+At most 2,048 metadata entries are retained, with an explicit truncation notice.
+Client-side search precedes pagination: 15 rows by default, a shared device-only
+15/25/50 page-size preference, and previous/next controls at the bottom.
+No bulk audio download is introduced. Re-scan progress uses a nonmodal popover,
+with a fixed-position fallback and indeterminate analysis; it never grabs focus.
+Playlist local-only refreshes retain the last complete remote catalog for the
+current identity. New playlist remains available and reuses Save/Discard/Cancel.
+The routine chooser groups recovery and trash under Advanced; New routine is a
+menu above its list. Demos default disabled without changing an explicit opt-in.
+Teach hides native fullscreen at mobile widths; Class Mode remains available.
 
 Supersedes the Settings-based Uploaded audio and filler management UI described above (API routes unchanged except the metadata fields below). The Library page replaces the Playlists page and contains stacked sections Playlists, Songs and Fillers. Each section has its own upload area and identical row UX (preview, edit, usage, delete). Uploads move out of Settings; the dedicated filler management UI is replaced by the Fillers section (same household/local rules and `FillerRecording` contract as Shared Filler Library).
 

@@ -9,6 +9,7 @@ import { assertRuntimeDecoderAvailable, decodeRuntimeAudio, estimateRuntimePcm, 
 import { classFillers, classPhases, fillerKey, snapshotClassAudio } from './session-runtime';
 import { renderTempoTrack, tempoInputAt, tempoOutputAt, trackTempoMap, type TempoPoint, type TempoSourceHolder } from './tempo-stretch';
 import { OUTPUT_BUS_GAIN, startCueBeep } from './cue-beep';
+import { sampleWaveform } from './waveform';
 
 export { transitionOverlap };
 
@@ -158,6 +159,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   // Rendered tempo buffers remember which map produced them, so a plan that needs different
   // tempo audio for the same track never plays a stale render or an unrendered source.
   const renderSignatures = new WeakMap<AudioBuffer, { key: string; duration: number; offset: number }>();
+  const waveforms = new WeakMap<AudioBuffer, { duration: number; levels: readonly number[] | undefined }>();
   const mapKeys = new WeakMap<TempoPoint[], string>();
   let lookahead: { key: unknown[]; plan: Segment[] } | null = null;
   const tempoKey = (map?: TempoPoint[]): string => {
@@ -360,10 +362,24 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     segments = segments.filter(segment => end(segment) > seconds);
   }
 
+  function waveformFor(segment: Segment): readonly number[] | undefined {
+    if (segment.kind !== 'song') return undefined;
+    const buffer = voices.get(segment)?.source.buffer ?? buffers.get(segment.trackIndex);
+    if (!buffer || !fits(buffer, segment)) return undefined;
+    const cached = waveforms.get(buffer);
+    if (cached?.duration === segment.duration) return cached.levels;
+    let levels: readonly number[] | undefined;
+    try { levels = sampleWaveform(buffer, renderSignatures.get(buffer)?.offset ?? 0, segment.duration); }
+    catch { /* Optional visualization must never interrupt playback. */ }
+    waveforms.set(buffer, { duration: segment.duration, levels });
+    return levels;
+  }
+
   function project(): void {
     const seconds = position();
     const current = ownerAt(seconds);
     if (!current || !routine) return;
+    state = { ...state, waveform: waveformFor(current) };
     const phase = phaseOf(current);
     if (classAudio) {
       if (phase === 'routine' && routineStart === null) routineStart = current.start;
@@ -782,6 +798,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       buffer = fillerBuffers.get(fillerKey(segment.filler ?? routine.filler));
     }
     if (!buffer || segment.kind === 'song' && !fits(buffer, segment)) return;
+    // Sample before a source acquires the PCM, avoiding channel-data reads from a live voice.
+    waveformFor(segment);
     const source = context.createBufferSource();
     const gain = context.createGain();
     const level = context.createGain();

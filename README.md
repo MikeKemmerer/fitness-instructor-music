@@ -4,6 +4,12 @@ Private household fitness-class PWA. Public code, private music.
 
 ## Workflow Review
 
+Version 0.3.2 adds a SoundCloud-style approximate song waveform to the Class Mode
+progress bar, retaining cue markers and played/unplayed progress without extra
+audio decoding or changing playback quality. It also adds compact Library source
+menus and 15/25/50-track pagination, visible scan progress, a simpler routine
+chooser, and fixes the playlist catalog disappearing after canceling a new list.
+
 Version 0.3.1 fixes AAC/M4A playlist imports that failed with
 `audio_duration_mismatch`, analyzes BPM and loudness for every imported song,
 makes routine deletion recoverable from **Deleted routines**, shows one row per
@@ -42,14 +48,16 @@ The cloud workflow is deployed on Azure Static Web Apps Free with managed Node 2
 
 Choose routines on **Routines** (the Edit workspace); **Teach** contains playback,
 not library selection. Location and Status checkbox menus support multiple selections,
-with Favorites only and Refresh cloud in one toolbar. Successful Open hides the chooser and its
+with Favorites only; Refresh cloud sits beside Search. Advanced holds recoverable
+drafts and deleted-routine restoration when no routine is open. Successful Open hides the chooser and its
 filters; Open different routine opens a searchable modal without moving the editor.
 Cancel or Escape keeps the current routine; switching with unsaved edits offers
 Save, Discard changes or Cancel. The selected title has Last saved,
 revision, Draft/Published and ID metadata; unavailable historical timestamps say
 Unknown. Recoverable drafts sits directly below that metadata. Routine/playlist
 choices and notices omit revision numbers; internal revision checks remain.
-New routine is available only with no routine open; More actions > Duplicate to new routine
+The New routine dropdown above the list offers a blank routine or a Plex playlist
+when no routine is open. More actions > Duplicate to new routine
 creates an independently named complete copy with fresh entry/cue IDs.
 
 The aligned editor toolbar contains Undo/Redo, save status, one Save button and

@@ -1,5 +1,9 @@
 export const enUS = {
   uploadedAudio: 'Uploaded audio', managedSongs: 'Songs', managedFillers: 'Fillers', refreshAudio: 'Refresh audio',
+  tracksPerPage: 'Tracks per page', previousPage: 'Previous page', nextPage: 'Next page',
+  advanced: 'Advanced',
+  libraryAddSong: 'Add song', libraryAddFiller: 'Add filler', closeAudioProgress: 'Close scan progress', audioScanCancelled: 'Scan cancelled.',
+  audioPagination: '{kind} pages', audioPageRange: '{start}-{end} of {total}',
   library: 'Library', audioScanning: 'Scanning {name}…', audioScanFailed: 'Could not scan this audio.', audioScanned: 'Scanned {name}.',
   rescanAudio: 'Re-scan BPM and level', libraryRowBpm: '{bpm} BPM', libraryRowLevel: 'Level {percent}%', libraryNotScanned: 'Not scanned',
   libraryItemCount: '{count}', phaseVolume: 'Volume', phaseVolumePercent: '{percent}%', phaseSummaryPlaylist: '{name} ({count})',
@@ -20,7 +24,7 @@ export const enUS = {
   audioBatchProgress: 'File {current} of {total}: {name}', audioBatchDone: 'Upload batch completed.',
   audioBatchCancelled: 'Upload batch paused. Resume reuses the processed files and transfer state.',
   audioOffline: 'Offline. Only already loaded metadata is shown; reconnect to manage audio.',
-  audioNoUploads: 'No uploaded audio in this view.', audioPageLimit: 'Loaded-page limit reached. Refresh to start again.',
+  audioNoUploads: 'No uploaded audio in this view.', audioPageLimit: 'Showing the first 2,048 library entries. The catalog limit was reached.',
   audioLoading: 'Loading audio metadata...', audioAuthorOnly: 'Audio management requires an owner or editor.',
   audioChooseFiles: 'Choose audio files', audioNameLabel: 'Initial title (from filename)', audioReferences: 'References',
   playlists: 'Playlists', openPlaylistDialog: 'Open playlist', openDifferentPlaylist: 'Open different playlist',

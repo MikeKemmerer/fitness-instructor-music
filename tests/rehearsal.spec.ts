@@ -12,6 +12,8 @@ const { unzipSync } = createRequire(new URL('../frontend/package.json', import.m
 
 async function demo(page: Page) {
   await page.goto('/');
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Disable demos', exact: true }).uncheck();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await page.getByRole('button', { name: 'Load demo', exact: true }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -124,10 +126,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize(viewport);
     await page.goto(process.env.FIM_REMOTE_BASE_URL ?? '/');
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await expect(page.getByRole('checkbox', { name: 'Disable demos', exact: true })).toBeChecked();
+    await page.getByRole('checkbox', { name: 'Disable demos', exact: true }).uncheck();
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
     await page.getByRole('button', { name: 'Load demo', exact: true }).click();
     const edit = page.locator('#panel-edit');
-    await expect(edit.getByRole('button', { name: 'New routine', exact: true })).toBeHidden();
+    await expect(edit.locator('.new-routine-menu > summary')).toBeHidden();
     await expect(edit.locator('.routine-library')).toBeHidden();
     await edit.locator('.routine-name-field').getByRole('textbox', { name: 'Routine name', exact: true }).fill(`Unified synthetic ${viewport.width}`);
     await edit.getByRole('checkbox', { name: 'Pre-routine filler', exact: true }).check();
@@ -208,8 +213,14 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     expect(await actionRow.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
-    await expect(edit.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
+    const newRoutine = edit.locator('.new-routine-menu > summary');
+    await expect(newRoutine).toBeVisible();
+    await expect(edit.locator('.routine-advanced')).not.toHaveAttribute('open');
+    await newRoutine.click();
+    await expectMenuInsideViewport(edit.locator('.new-routine-menu .command-menu-items'));
+    await expect(edit.getByRole('button', { name: 'From Plex playlist', exact: true })).toBeVisible();
+    await newRoutine.press('Escape');
+    await expect(newRoutine).toBeFocused();
     expect(errors).toEqual([]);
   });
 }
@@ -301,6 +312,7 @@ test('song cue choices default to none and deleted routines restore with their a
   expect(saved.tracks.at(-1)!.cues[0]!.id).not.toBe(original.cues[0]!.id);
   page.once('dialog', dialog => dialog.accept());
   await page.locator('.editor-footer').getByRole('button', { name: 'Delete routine', exact: true }).click();
+  await page.locator('.routine-advanced > summary').click();
   await page.getByRole('button', { name: 'Deleted routines', exact: true }).click();
   const trash = page.getByRole('dialog', { name: 'Deleted routines', exact: true });
   await trash.getByRole('button', { name: `Restore ${source.name}`, exact: true }).click();
@@ -815,6 +827,7 @@ test('filler audition and playback-only class view work in portrait and landscap
   await expect(page.getByRole('button', { name: 'Stop filler preview', exact: true })).toBeDisabled();
   await page.getByRole('tab', { name: 'Teach', exact: true }).click();
   await automaticReady(page);
+  await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeHidden();
   await page.getByRole('button', { name: 'Start class', exact: true }).click();
   await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
@@ -824,12 +837,33 @@ test('filler audition and playback-only class view work in portrait and landscap
   await expect(page.locator('#panel-teach').getByRole('button', { name: 'Prepare for Practice / Teach', exact: true })).toBeHidden();
   await expect(page.locator('.app-header')).toBeHidden();
   await expect.poll(async () => Number(await page.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeGreaterThan(0);
-  for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+  const waveform = page.locator('.progress-waveform').first();
+  await expect(waveform).toBeVisible();
+  const shape = await waveform.locator('path').getAttribute('d');
+  expect(new Set(shape!.match(/v[\d.]+/g)).size).toBeGreaterThan(1);
+  await expect(page.locator('.progress-waveform-played path')).toHaveAttribute('d', shape!);
+  await expect(page.locator('.cue-markers')).toBeVisible();
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  const progress = page.getByRole('progressbar', { name: 'Track progress', exact: true });
+  const position = await progress.getAttribute('aria-valuenow');
+  await progress.click({ position: { x: 200, y: 20 } });
+  await expect(progress).toHaveAttribute('aria-valuenow', position!);
+  for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1280, height: 900 }]) {
     await page.setViewportSize(viewport);
+    if (viewport.width <= 900) await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeHidden();
+    await expect(waveform).toBeVisible();
+    const waveBounds = await waveform.boundingBox();
+    const progressBounds = await progress.boundingBox();
+    expect(waveBounds!.width).toBeLessThanOrEqual(progressBounds!.width);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.screenshot({ path: `test-results/class-${viewport.width}.png`, fullPage: true });
   }
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(waveform).toBeHidden();
+  expect(await page.locator('.progress-fill').evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  await page.emulateMedia({ forcedColors: 'none' });
   await page.getByRole('button', { name: 'Exit class mode', exact: true }).click();
+  await expect(waveform).toBeHidden();
   await expect(page.getByRole('tab', { name: 'Routines', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
 });
@@ -932,7 +966,8 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   await panel.getByRole('button', { name: 'Close playlist', exact: true }).click();
   decision = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Discard changes', exact: true }) });
   await decision.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
+  await expect(panel.locator('.playlist-editor')).toBeHidden();
+  await expect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeEnabled();
   await panel.getByRole('button', { name: 'Open Arrival revised', exact: true }).click();
   await expect(panel.getByLabel('Playlist name', { exact: true })).toHaveValue('Arrival revised');
   await expect(panel.getByRole('slider', { name: 'Track level', exact: true }).first()).toHaveValue(String(gainToPosition(0.75)));
@@ -1071,7 +1106,8 @@ test('inline phase checkboxes configure the class in chronological order and per
     await library.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.notice [role=status]')).toHaveText('Playlist saved on this device.');
     await library.getByRole('button', { name: 'Close playlist', exact: true }).click();
-    await expect(library.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
+    await expect(library.locator('.playlist-editor')).toBeHidden();
+    await expect(library.getByRole('button', { name: 'New music playlist', exact: true })).toBeEnabled();
   }
   await library.getByRole('button', { name: 'Return to routine', exact: true }).click();
   await arrival.getByRole('button', { name: 'Refresh playlists', exact: true }).click();
@@ -1134,7 +1170,8 @@ test('full class workflow uses saved references, silent practice and real audio 
   });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/'); await page.getByRole('tab', { name: 'Routines', exact: true }).click();
-  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  await page.locator('.new-routine-menu > summary').click();
+  await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
   await page.getByRole('textbox', { name: 'Routine name', exact: true }).fill('Synthetic full class');
   await page.locator('#app > input[type=file][aria-label="Import audio"]').setInputFiles([
     { name: 'Routine A.wav', mimeType: 'audio/wav', buffer: syntheticWav(9) },
@@ -1333,7 +1370,7 @@ test('Settings disables demo loading persistently without deleting existing rout
   await expect(loadDemo).toBeHidden();
   await page.getByRole('button', { name: 'Close routine', exact: true }).click();
   await page.getByRole('dialog', { name: 'Close routine', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
+  await expect(page.locator('.new-routine-menu > summary')).toBeVisible();
   await expect(loadDemo).toBeVisible();
   await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   const disableDemos = page.getByRole('checkbox', { name: 'Disable demos', exact: true });
@@ -1828,7 +1865,8 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await expect(page.locator('.brand-name')).toHaveText('Fitness Music Player');
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(page.locator('details[data-track-id]')).toHaveCount(0);
-  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  await page.locator('.new-routine-menu > summary').click();
+  await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Routine name', exact: true })).toHaveValue('My fitness routine');
   const wav = syntheticWav(70);
   await page.locator('#app > input[type=file][aria-label="Import audio"]').setInputFiles({ name: 'Synthetic seventy seconds.wav', mimeType: 'audio/wav', buffer: wav });

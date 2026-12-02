@@ -4780,7 +4780,7 @@ describe('bounded file import', () => {
   it('threads the manager transfer signal into both local import paths before cloud upload', () => {
     const source = readFileSync(new URL('../frontend/src/media-library.ts', import.meta.url), 'utf8');
     expect(source).toContain('offline.storeTrack(entry.file, transfer.signal)');
-    expect(source).toContain("offline.addFillerRecording(entry.file, filename.replace(/\\.[^.]+$/, '').slice(0, 160), transfer.signal)");
+    expect(source).toMatch(/offline\.addFillerRecording\([^\n]+, transfer\.signal\)/);
   });
 
   it.each(['song', 'filler'].flatMap(kind => ['hash', 'commit'].map(stage => [kind, stage])))(

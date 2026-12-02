@@ -10,6 +10,7 @@ import { createAudioLibraryPicker } from '../frontend/src/audio-library-picker';
 import { checkLocalAudioUsage, createMediaLibrary, type LocalAudioUsage } from '../frontend/src/media-library';
 import type { ManagedAudioItem, ManagedAudioPage, LibraryMetadata } from '../shared/cloud-contract';
 import * as cloudState from '../frontend/src/cloud-client';
+import * as classLibraryModule from '../frontend/src/class-library';
 import { CloudRequestError } from '../frontend/src/cloud-client';
 import { cloudErrorMessage } from '../frontend/src/cloud-ui';
 import type { CloudRoutine } from '../shared/cloud-contract';
@@ -861,6 +862,60 @@ describe('uploaded audio manager', () => {
     setup.manager.dispose();
   });
 
+  it.each(['song', 'filler'] as const)('paginates the complete %s catalog, searches all pages and remembers a bounded page size', async kind => {
+    const preferences = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => preferences.get(key) ?? null, setItem: (key: string, value: string) => preferences.set(key, value) });
+    const setup = await harness(kind);
+    const catalog = Array.from({ length: 61 }, (_, index) => ({ ...structuredClone(setup.item), id: `entry-${index}`,
+      metadata: { revision: 1, title: `Song ${index + 1}`, artist: '', duration: 30 } }));
+    setup.cloud.managedPage.mockImplementation(async (_kind, cursor) => cursor
+      ? { items: catalog.slice(30) } : { items: catalog.slice(0, 30), cursor: 'second' });
+    await setup.manager.refresh();
+    const titles = () => setup.root.querySelectorAll('.media-title').map(node => node.textContent);
+    const size = setup.root.querySelector('select')!;
+    expect(titles()).toEqual(catalog.slice(0, 15).map(item => item.metadata.title));
+    expect(size.value).toBe('15');
+    expect(setup.button(t('previousPage')).disabled).toBe(true);
+    setup.button(t('nextPage')).click();
+    expect(titles()).toEqual(catalog.slice(15, 30).map(item => item.metadata.title));
+    expect(document.activeElement).toBe(setup.root.querySelector('.media-table'));
+    const search = setup.root.querySelectorAll('input').find(node => node.type === 'search')!;
+    search.value = 'Song 61'; search.dispatchEvent(new Event('input'));
+    expect(titles()).toEqual(['Song 61']);
+    expect(setup.button(t('previousPage')).disabled).toBe(true);
+    expect(setup.button(t('nextPage')).disabled).toBe(true);
+    search.value = ''; search.dispatchEvent(new Event('input'));
+    size.value = '50'; size.dispatchEvent(new Event('change'));
+    expect(titles()).toHaveLength(50);
+    setup.button(t('nextPage')).click(); expect(titles()).toHaveLength(11);
+    expect(setup.root.querySelector('.media-page-range')!.textContent).toBe('51-61 of 61');
+    setup.cloud.managedPage.mockResolvedValue({ items: catalog.slice(0, 2) });
+    await setup.manager.refresh();
+    expect(titles()).toEqual(['Song 1', 'Song 2']);
+    expect(setup.button(t('previousPage')).disabled).toBe(true);
+    expect(size.value).toBe('50');
+    expect(setup.cloud.downloadTracks).not.toHaveBeenCalled();
+    setup.manager.dispose();
+    const reopened = await harness(kind);
+    expect(reopened.root.querySelector('select')!.value).toBe('50');
+    reopened.manager.dispose();
+    preferences.set('fitness-library-page-size', '500');
+    const invalid = await harness(kind);
+    expect(invalid.root.querySelector('select')!.value).toBe('15');
+    invalid.manager.dispose();
+  });
+
+  it('keeps the previous complete catalog when a refresh returns a cyclic cursor', async () => {
+    const setup = await harness();
+    setup.cloud.managedPage.mockImplementation(async (_kind, cursor) => ({ items: [], cursor: cursor === 'second' ? 'third' : 'second' }));
+    const calls = setup.cloud.managedPage.mock.calls.length;
+    await setup.manager.refresh();
+    expect(setup.cloud.managedPage.mock.calls.length - calls).toBe(3);
+    expect(setup.root.querySelector('.media-title')!.textContent).toBe('<House song>');
+    expect(setup.root.querySelector('.media-status')!.textContent).not.toBe('');
+    setup.manager.dispose();
+  });
+
   it('is one fixed-kind collapsible section with its own upload, and saves BPM and level scanned during upload', async () => {
     const scan = vi.fn(async () => ({ bpm: 124, gain: 0.8, loudnessLufs: -17.5, analyzedAt: '2026-01-02T03:04:05.000Z' }));
     const setup = await harness('song', scan);
@@ -869,10 +924,59 @@ describe('uploaded audio manager', () => {
     mocks.getTrackBlob.mockResolvedValue(setup.blob);
     const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
     files.files = [new File([setup.blob], 'original.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(t('uploadAudio')).click(); await setup.idle();
+    await setup.idle();
     expect(scan).toHaveBeenCalledWith('local-song', 20);
     expect(setup.cloud.putLibraryMetadata).toHaveBeenCalledOnce();
     expect(setup.cloud.putLibraryMetadata.mock.calls[0]![3]).toEqual({ title: 'original', artist: '', bpm: 124, gain: 0.8, loudnessLufs: -17.5, analyzedAt: '2026-01-02T03:04:05.000Z' });
+    setup.manager.dispose();
+  });
+
+  it.each(['song', 'filler'] as const)('uses the shared top Add menu and saves Plex %s analysis through the resumable intake', async kind => {
+    const scan = vi.fn(async () => ({ bpm: 124, gain: 0.8 }));
+    const setup = await harness(kind, scan);
+    const menu = setup.root.querySelector('.command-menu')!;
+    expect(menu.querySelector('summary')!.title).toBe(t(kind === 'song' ? 'libraryAddSong' : 'libraryAddFiller'));
+    expect(menu.querySelector('.command-menu-items')!.children).toHaveLength(kind === 'song' ? 2 : 3);
+    const track: Track = { id: 'plex-track', title: 'Plex title', artist: 'Plex artist', duration: 20, firstBeat: 0, bodyArea: '', cues: [] };
+    const recording: FillerRecording = { id: 'plex-filler', name: track.title, duration: 20, asset: setup.item.asset };
+    const cached = new Blob([setup.blob], { type: 'audio/mp4' });
+    mocks.storeTrack.mockResolvedValue(track); mocks.getTrackBlob.mockResolvedValue(cached);
+    mocks.addFillerRecording.mockResolvedValue(recording); mocks.getFillerRecordingBlob.mockResolvedValue(setup.blob);
+    setup.cloud.addFiller.mockResolvedValue(recording);
+    const plex = mocks.plexContexts.at(-1)!;
+    const signal = new AbortController().signal;
+    const added = await plex.store(new File([setup.blob], 'from-plex.opus', { type: 'audio/opus' }), signal);
+    await plex.added([added], [], undefined, signal); await setup.idle();
+    expect(mocks.storeTrack).toHaveBeenCalledOnce();
+    if (kind === 'filler') expect(mocks.addFillerRecording.mock.calls[0]![0]).toMatchObject({ name: 'cached.m4a', type: 'audio/mp4' });
+    expect(scan).toHaveBeenCalledWith(track.id, 20);
+    expect(setup.cloud.putLibraryMetadata.mock.lastCall![3]).toEqual({ title: track.title, artist: track.artist, bpm: 124, gain: 0.8 });
+    expect(setup.root.querySelector('.media-status')!.textContent).toBe(t('audioBatchDone'));
+    setup.manager.dispose();
+  });
+
+  it('shows indeterminate scan progress without focusing it, retains completion, and cancels without a metadata write', async () => {
+    const waiting = deferred();
+    const scan = vi.fn(async () => { await waiting.promise; return { bpm: 124 }; });
+    const setup = await harness('song', scan);
+    const search = setup.root.querySelectorAll('input').find(node => node.type === 'search')!;
+    search.focus();
+    setup.button(t('rescanAudio')).click();
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledOnce());
+    const notice = setup.root.querySelector('.media-progress-popover')!;
+    expect(notice.hidden).toBe(false); expect(notice.getAttribute('popover')).toBe('manual');
+    expect(notice.querySelector('progress')!.getAttribute('value')).toBeNull();
+    expect(document.activeElement).toBe(search);
+    waiting.resolve(); await setup.idle();
+    expect(notice.querySelector('.media-scan-status')!.textContent).toBe(t('audioScanned', { name: setup.item.metadata.title }));
+    setup.button(t('closeAudioProgress'), notice).click(); expect(notice.hidden).toBe(true);
+    const second = deferred(); scan.mockImplementation(async () => { await second.promise; return { bpm: 140 }; });
+    setup.button(t('rescanAudio')).click();
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(2));
+    setup.button(t('cancel'), notice).click(); second.resolve(); await setup.idle();
+    expect(setup.cloud.putLibraryMetadata).toHaveBeenCalledOnce();
+    expect(notice.querySelector('.media-scan-status')!.textContent).toBe(t('audioScanCancelled'));
+    setup.manager.leave(); expect(notice.hidden).toBe(true);
     setup.manager.dispose();
   });
 
@@ -978,7 +1082,7 @@ describe('uploaded audio manager', () => {
       });
       const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
       files.files = [new File([setup.blob], 'original.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-      setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click(); await setup.idle();
+      await setup.idle();
       expect(setup.root.querySelector('.media-status')!.textContent).toBe(t('audioUploadMetadataFailed'));
       expect(setup.button(t('resumeAudioUpload')).hidden).toBe(false);
       setup.button(t('resumeAudioUpload')).click(); await setup.idle();
@@ -1005,7 +1109,7 @@ describe('uploaded audio manager', () => {
     mocks.getTrackBlob.mockResolvedValue(setup.blob);
     const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
     files.files = [new File([setup.blob], 'original.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(t('uploadAudio')).click(); await setup.idle();
+    await setup.idle();
     expect(setup.cloud.recordLibraryIntake).toHaveBeenCalledWith('song', 'asset-manager', 'original.wav', 20, expect.any(Object));
     expect(setup.cloud.putLibraryMetadata).toHaveBeenCalledWith('song', 'asset-manager', 1, { title: 'original', artist: '' }, expect.any(Object));
     expect(setup.root.querySelector('.media-status')!.textContent).toBe(t('audioBatchDone'));
@@ -1029,7 +1133,6 @@ describe('uploaded audio manager', () => {
     if (kind === 'filler' && duration > 360) mocks.removeFillerRecording.mockRejectedValue(new Error('cleanup_failed'));
     const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
     files.files = [new File([setup.blob], filename, { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click();
     await setup.idle();
     if (filename.includes(':') || filename === '.') {
       expect(mocks.storeTrack).not.toHaveBeenCalled(); expect(mocks.addFillerRecording).not.toHaveBeenCalled();
@@ -1052,7 +1155,6 @@ describe('uploaded audio manager', () => {
     mocks.storeTrack.mockResolvedValue({ ...track, duration: validDuration });
     mocks.addFillerRecording.mockResolvedValue({ ...recording, duration: validDuration });
     files.files = [new File([setup.blob], 'later.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click();
     await setup.idle();
     expect(setup.cloud.recordLibraryIntake).toHaveBeenCalledOnce();
     expect(mocks.removeTrack).toHaveBeenCalledTimes(kind === 'song' && duration > 360 ? 1 : 0);
@@ -1076,12 +1178,12 @@ describe('uploaded audio manager', () => {
     }
     const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
     files.files = [new File([setup.blob], 'broken.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click(); await setup.idle();
+    await setup.idle();
     expect(setup.button(t('resumeAudioUpload')).hidden).toBe(true);
     expect(files.disabled).toBe(false);
 
     files.files = [new File([setup.blob], 'valid.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click(); await setup.idle();
+    await setup.idle();
     expect(setup.root.querySelector('.media-status')!.textContent).toBe(t('audioBatchDone'));
     expect(kind === 'song' ? mocks.storeTrack : mocks.addFillerRecording).toHaveBeenCalledTimes(2);
     setup.manager.dispose();
@@ -1097,7 +1199,7 @@ describe('uploaded audio manager', () => {
     });
     const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
     files.files = [new File([setup.blob], 'original.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
-    setup.button(t('uploadAudio')).click(); await setup.idle();
+    await setup.idle();
     setup.button(t('resumeAudioUpload')).click(); await setup.idle();
     expect(setup.cloud.uploadAsset).toHaveBeenCalledOnce(); expect(setup.cloud.recordLibraryIntake).toHaveBeenCalledOnce();
     expect(setup.cloud.putLibraryMetadata).toHaveBeenCalledOnce();
@@ -3361,6 +3463,28 @@ describe('dedicated playlist workspace', () => {
     const modal = () => root.querySelectorAll('dialog').find(node => node.open && !node.classList.contains('playlist-chooser'))!;
     return { session, root, button, input, changeName, settled, modal, routine, message, working, block: (value: boolean) => { externalBusy = value; session.sync(); } };
   }
+  it('keeps uncached Cloud playlists and New available after discarding a new playlist and local-only synchronization', async () => {
+    vi.spyOn(cloudState, 'getCloudRole').mockReturnValue('editor');
+    vi.spyOn(cloudState, 'captureCloudIdentity').mockReturnValue(() => {});
+    vi.spyOn(cloudState, 'getCloudContext').mockReturnValue({ access: 'online', user: null, expiresAt: null });
+    vi.stubGlobal('navigator', { onLine: true });
+    const original = classLibraryModule.createClassLibrary;
+    const list = vi.fn(async (published: boolean) => published ? [] : [mix('arrival', 'Arrival'), mix('departure', 'Departure')]);
+    vi.spyOn(classLibraryModule, 'createClassLibrary').mockImplementation((...args) => ({ ...original(...args), listPlaylists: list }));
+    const fixture = await harness(true);
+    const names = () => fixture.root.querySelectorAll('.playlist-row-name').map(node => node.textContent);
+    expect(names()).toEqual(['Arrival', 'Departure']);
+    fixture.button(t('newPlaylist')).click(); fixture.changeName('Unfinished');
+    expect(fixture.button(t('newPlaylist')).hidden).toBe(false);
+    fixture.button(t('newPlaylist')).click(); fixture.button(t('cancel'), fixture.modal()).click();
+    expect(fixture.input().value).toBe('Unfinished');
+    fixture.button(t('closePlaylist')).click(); fixture.button(t('discard'), fixture.modal()).click(); await fixture.settled();
+    expect(names()).toEqual(['Arrival', 'Departure']);
+    await fixture.session.syncPending();
+    expect(names()).toEqual(['Arrival', 'Departure']);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(mocks.savePlaylistWorkingCopy).not.toHaveBeenCalled();
+  });
   it('saves a Plex playlist immediately without changing the routine or uploading in standalone mode', async () => {
     const fixture = await harness(); const original = structuredClone(fixture.routine);
     const result = fixture.session.importPlex();
