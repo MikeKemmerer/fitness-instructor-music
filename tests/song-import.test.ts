@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSongImporter } from '../frontend/src/song-import';
-import type { createCloudLibrary } from '../frontend/src/cloud-library';
+import { cloudHash, type createCloudLibrary } from '../frontend/src/cloud-library';
 import * as cloud from '../frontend/src/cloud-client';
 import { applySongCueSet, envelopeCueSets, songCueSet } from '../shared/song-cues';
 import { newRoutine, type Track } from '../shared/routine';
@@ -53,6 +53,23 @@ describe('shared song imports', () => {
       .store(new File(['synthetic'], 'song.mp3', { type: 'audio/mpeg' }));
     expect(result.bpm).toBeUndefined(); expect(result.gain).toBe(0.6);
     expect(mocks.save).toHaveBeenCalledWith('song', expect.objectContaining({ loudnessLufs: -14 }));
+  });
+
+  it('finds saved analysis for a song uploaded after an earlier import in the same session', async () => {
+    vi.spyOn(cloud, 'captureCloudIdentity').mockReturnValue(() => {});
+    vi.spyOn(cloud, 'getCloudContext').mockReturnValue({ access: 'online', expiresAt: Date.now() + 1000,
+      user: { id: 'author', role: 'editor', authVersion: 1 } });
+    const file = new File(['synthetic'], 'song.mp3', { type: 'audio/mpeg' });
+    const metadata = { title: 'Saved song', artist: '', revision: 1, bpm: 130, gain: 0.8, loudnessLufs: -16 };
+    const item = { id: 'asset', kind: 'song', metadata,
+      asset: { id: 'asset', sha256: await cloudHash(file), bytes: file.size, contentType: file.type } };
+    const library = { managedPage: vi.fn().mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [item] }),
+      libraryMetadata: vi.fn(async () => metadata), saveSongAnalysis: vi.fn(async () => {}) };
+    const importer = createSongImporter(library as unknown as ReturnType<typeof createCloudLibrary>, true);
+    await importer.store(file);
+    expect(await importer.store(file)).toMatchObject({ bpm: 130, gain: 0.8 });
+    expect(mocks.store).toHaveBeenCalledOnce(); expect(mocks.cache).toHaveBeenCalledOnce();
+    expect(mocks.bpm).toHaveBeenCalledOnce(); expect(mocks.loudness).toHaveBeenCalledOnce();
   });
 });
 

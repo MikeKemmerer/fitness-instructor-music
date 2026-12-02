@@ -2484,6 +2484,9 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     app.fetcher.mockImplementation((input, init) => {
       if (String(input) === '/api/library/songs') return Promise.resolve(json({ items: [{ id: asset.id, kind: 'song', asset,
         metadata: { revision: 0, title: 'Catalog song', artist: '', duration: 30 } }] }));
+      if (String(input) === '/api/library/songs/catalog-track/metadata') return Promise.resolve(json({
+        metadata: { revision: 1, title: 'Catalog song', artist: '', duration: 30, bpm: 120, gain: 1, loudnessLufs: -8 },
+      }));
       if (String(input) === '/api/media/catalog-track') return Promise.resolve(availability.status === 404
         ? json({ error: 'asset_not_found' }, 404) : json({ asset, chunkBytes: CLOUD_CHUNK_BYTES, chunkCount: 1 }));
       return handler(input, init);
@@ -2721,8 +2724,10 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     app.server.envelope.routine.name = 'Authoritative newer head'; app.server.envelope.routine.revision++;
     await cloudClick(t('cloudRefresh')); button(t('openDifferent')).click();
     const rows = appNodes.find(node => node.className === 'routine-library-rows')!;
-    const row = rows.children.find(node => node.querySelector('.library-row-name')?.textContent === 'Authoritative newer head')!;
-    expect(rows.children.filter(node => node.querySelector('.library-row-name')?.textContent === 'Authoritative newer head')).toHaveLength(1);
+    const row = rows.children.find(node => node.querySelector('.library-row-name')?.textContent === 'Authoritative newer head'
+      && node.querySelector('.muted')?.textContent.endsWith(t('draft')))!;
+    expect(rows.children.filter(node => node.querySelector('.library-row-name')?.textContent === 'Authoritative newer head'
+      && node.querySelector('.muted')?.textContent.endsWith(t('draft')))).toHaveLength(1);
     expect(rows.children.some(node => node.querySelector('.library-row-name')?.textContent === app.working.get('routine-a')!.envelope.routine.name)).toBe(false);
     expect(row).toBeDefined(); row.querySelectorAll('button').find(node => node.title === t('openRoutine', { name: 'Authoritative newer head' }))!.click();
     await vi.waitFor(() => expect(appMocks.editor.routine!.name).toBe('Authoritative newer head'));
@@ -3395,10 +3400,11 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     expect(before.envelope.routine.revision).toBeGreaterThan(publication.routine.revision);
     await cloudClick(t('cloudRefresh')); button(t('openDifferent')).click();
     const rows = appNodes.find(node => node.className === 'routine-library-rows')!;
-    const cloudRows = rows.children.filter(row => row.querySelector('.muted')?.textContent.startsWith(t('householdFilter')));
+    const cloudRows = rows.children.filter(row => row.querySelector('.muted')?.textContent.startsWith(t('householdFilter'))
+      || row.querySelector('.muted')?.textContent === t('savedPending'));
     expect(cloudRows).toHaveLength(2);
     expect(cloudRows.map(row => row.querySelector('.muted')!.textContent)).toEqual(expect.arrayContaining([
-      `${t('householdFilter')} / ${t('draft')}`, `${t('householdFilter')} / ${t('exportPublished')}`,
+      pendingCloud ? t('savedPending') : `${t('householdFilter')} / ${t('draft')}`, `${t('householdFilter')} / ${t('exportPublished')}`,
     ]));
     const reconciles = appMocks.reconcileRoutineWorkingCopy.mock.calls.length;
     const mutations = app.fetcher.mock.calls.filter(([, init]) => init?.method !== 'GET').length;

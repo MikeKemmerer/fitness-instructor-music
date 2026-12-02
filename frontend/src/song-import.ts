@@ -54,7 +54,8 @@ export function createSongImporter(library: ReturnType<typeof createCloudLibrary
     async store(file: File, signal?: AbortSignal): Promise<Track> {
       const assert = check(signal); assert();
       if (!file.size || file.size > MAX_TRACK_BYTES) throw new Error('audio_byte_limit');
-      const available = await songs(signal, assert).catch(() => []); assert();
+      const available = await songs(signal, assert).catch(() => []);
+      catalog = undefined; assert();
       const sourceHash = available.length ? await cloudHash(file) : undefined; assert();
       let match = available.find(item => item.asset.sha256 === sourceHash && item.asset.bytes === file.size);
       let track: Track;

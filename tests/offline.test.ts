@@ -1817,7 +1817,8 @@ describe('unified working-copy review repairs', () => {
     await expect(recordRoutineSyncAttempt(id, 1, first.envelope, null)).rejects.toThrow('routine_conflict');
     await expect(acknowledgeRoutineWorkingCopy(id, 1, first.envelope)).rejects.toThrow('routine_conflict');
     expect(await reconcileRoutineWorkingCopy(first.envelope)).toBeNull();
-    expect(await getRoutineWorkingCopy(id)).toEqual(before);
+    expect(await getRoutineWorkingCopy(id)).toBeNull();
+    expect(stores.routineWorkingCopies.get(id)).toEqual(before);
     expect(stores.cloudRoutines.size + stores.cloudRoutineEnvelopes.size).toBe(0);
     await deleteRoutineWorkingCopy(id, 1);
     expect(await getRoutineWorkingCopy(id)).toBeNull();
@@ -1870,7 +1871,7 @@ describe('unified working-copy review repairs', () => {
     await reopened.deleteRoutine(saved.id, draft.revision);
     expect(await reopened.listRoutinePublications()).toEqual([]);
     expect(await reopened.getRoutine(saved.id, published.revision, true)).toEqual(published);
-    expect(await reopened.listCloudRoutines()).toHaveLength(3);
+    expect(await reopened.listCloudRoutines()).toEqual([other]);
   });
 
   it.each(['cloudRoutines', 'cloudRoutineHistory', 'routineHistory'] as const)('rejects invalid persisted %s chooser data', async store => {
@@ -4425,7 +4426,7 @@ describe('bounded file import', () => {
 
   it('accepts AAC priming and final-frame padding without changing the source timeline', async () => {
     const duration = (9600 - 312) / 48000;
-    browserAudio(duration + 0.04, duration + 0.04);
+    browserAudio(duration + 0.04, duration + 0.04, 1);
     const track = await storeTrack(opusFile());
     expect(track.duration).toBe(duration);
     expect(stores.tracks.size).toBe(1);
