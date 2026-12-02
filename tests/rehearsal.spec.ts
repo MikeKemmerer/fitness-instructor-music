@@ -1846,7 +1846,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await expect(analysis).not.toHaveAttribute('open');
   await analysis.locator(':scope > summary').click();
   await song.getByRole('spinbutton', { name: 'Source', exact: true }).fill('120');
-  await song.getByRole('spinbutton', { name: 'First beat (seconds)', exact: true }).fill('0');
+  await song.getByRole('spinbutton', { name: 'First beat', exact: true }).fill('0');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('count');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('timestamp');
   await expect(row.getByLabel('Value', { exact: true })).toHaveValue('1:05.5');
