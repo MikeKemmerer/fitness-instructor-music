@@ -21,7 +21,7 @@ class Node extends EventTarget {
   replaceChildren(...nodes: Node[]) { for (const child of this.children) child.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); this.parent = null; }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  getAttribute(name: string) { return name === 'title' ? this.title : this.attributes.get(name) ?? null; }
   removeAttribute(name: string) { this.attributes.delete(name); }
   querySelectorAll(selector: string): Node[] {
     return this.children.flatMap(child => [
@@ -165,7 +165,9 @@ describe('plex picker', () => {
       expect(client.servers).toHaveBeenLastCalledWith('token-u1');
       expect(client.startSignIn).not.toHaveBeenCalled();
       second.leave();
-      first.settings.querySelectorAll('button').find(node => node.title === t('plexDisconnect'))!.click();
+      first.settings.querySelectorAll('button').forEach(node => {
+        if (node.getAttribute('title') === t('plexDisconnect')) node.dispatchEvent(new Event('click'));
+      });
       await vi.waitFor(() => expect(store.sessions.has('user-1')).toBe(false));
 
       second.openPlaylists();
