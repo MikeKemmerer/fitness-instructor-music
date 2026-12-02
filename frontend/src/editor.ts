@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, GripVertical, Pause, Pencil, Play, Plus, ScanLine, Square, Trash2, ChevronsRight, Minus, Hand } from 'lucide';
+import { ArrowDown, ArrowUp, Check, GripVertical, Pause, Pencil, Play, Plus, ScanLine, Square, Trash2, Hand } from 'lucide';
 import { cueSeconds, DEFAULT_BEEP_VOLUME, DEFAULT_SWEET_MAX_FADE, DEFAULT_SWEET_SKIP_FADE, recommendedBeatmatchRampSeconds, reorderTrack, trackFadeChoice, transitionAfter, validateRoutine, type Cue, type Filler, type FillerRecording, type Routine, type Track, type TrackTransition } from '../../shared/routine';
 import { routineTiming, usesSweetBoundary, type ProfileLookup } from './routine-timing';
 import type { FadeProfile } from './fade-profile';
@@ -8,8 +8,9 @@ import { formatNumber, formatTime, t } from './i18n';
 import { createTrackReorder } from './track-reorder';
 import { fillerControls, fillerSoundLabel } from './filler-controls';
 import { getFillerSoundBpm } from './filler-audio';
-import { cueAtSeconds, element, field, gainSlider, iconButton, makeRange, numberInput, selectInput, setButtonIcon, textInput, transientText } from './ui';
+import { cueAtSeconds, element, field, gainSlider, iconButton, makeRange, numberInput, numberStepper, sectionDisclosure, selectInput, setButtonIcon, switchControl, textInput, transientText } from './ui';
 import { isTransitionsReviewed, setTransitionsReviewed, transitionSummary } from './transition-review';
+
 
 interface EditorContext {
   preview: AudioPreview;
@@ -69,7 +70,8 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   const existing = host.querySelectorAll<HTMLDetailsElement>('details[data-track-id]');
   const expanded = new Set(Array.from(existing).filter(details => details.open).map(details => details.dataset.trackId));
   const transitionsWereOpen = host.querySelector<HTMLDetailsElement>('.transition-details')?.open;
-  const transitionsWereReviewed = host.querySelector<HTMLSpanElement>('.reviewed-badge')?.hidden === false;
+  const sectionsWereOpen = new Set(Array.from(host.querySelectorAll<HTMLDetailsElement>('details.track-section[data-section]'))
+    .filter(details => details.open).map(details => details.dataset.section));
   const beepsWereOpen = host.querySelector<HTMLDetailsElement>('.beep-details')?.open;
   const reorderReport = reorderReports.get(host) ?? element('p', 'visually-hidden');
   reorderReport.setAttribute('role', 'status');
@@ -80,6 +82,12 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   if (!host.contains(reorderReport)) host.append(reorderReport);
   const form = element('div', 'editor-fields');
   const { preview } = context;
+  const live: AudioPreview = preview;
+  /** Push a level/tempo change to whatever this preview is playing, without stopping it. */
+  const activeFor = (kind: 'track' | 'filler', trackId?: string) => {
+    const state = preview.getState();
+    return state.kind === kind && (kind === 'filler' || state.trackId === trackId);
+  };
   let disposed = false;
   let auditionGeneration = 0;
   const current = () => !disposed && context.isCurrent();
@@ -380,22 +388,21 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     });
     remove.classList.add('danger');
     tools.append(up, down, remove);
-    const afterStatus = element('div', 'after-track-status');
+    const afterSection = sectionDisclosure(t('fillerAndFade'), 'after-details');
+    afterSection.element.dataset.section = `${track.id}:after`;
+    const afterStatus = afterSection.status;
+    afterStatus.classList.add('after-track-status');
     afterStatus.id = `after-track-${track.id}`;
     afterStatus.dataset.afterTrackId = track.id;
-    const afterLabel = element('strong');
-    const afterDescription = element('span', 'muted');
-    afterStatus.append(afterLabel, afterDescription);
+    afterStatus.hidden = false;
     const afterPanel = element('fieldset', 'after-track-panel');
     afterPanel.id = `after-panel-${track.id}`;
-    afterPanel.hidden = true;
+    afterSection.body.append(afterPanel);
     const closeAfterPanel = (restoreFocus = false) => {
-      if (afterPanel.hidden) return;
-      afterPanel.hidden = true;
       afterPanel.replaceChildren();
-      afterButton.setAttribute('aria-expanded', 'false');
+      if (afterSection.element.open) afterSection.element.open = false;
       syncAfterStatus();
-      if (restoreFocus) afterButton.focus({ preventScroll: true });
+      if (restoreFocus) afterSection.summary.focus({ preventScroll: true });
     };
     const openAfterPanel = () => {
       let mode = track.after?.mode ?? 'inherit';
@@ -412,17 +419,13 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       afterError.setAttribute('role', 'alert');
       afterError.hidden = true;
       let commit = () => {};
-      const beatmatchToggle = element('input');
-      beatmatchToggle.type = 'checkbox';
-      beatmatchToggle.checked = beatmatchEnabled;
-      const beatmatchLabel = element('label', 'switch-label');
-      beatmatchLabel.append(beatmatchToggle, element('span', '', t('beatmatchTransition')));
-      beatmatchToggle.addEventListener('change', () => {
+      const beatmatchControl = switchControl(t('beatmatch'), beatmatchEnabled, checked => {
         if (!trackEditable()) return;
-        beatmatchEnabled = beatmatchToggle.checked;
+        beatmatchEnabled = checked;
         syncBeatmatch();
         commit();
-      });
+      }, trackEditable);
+      const beatmatchLabel = beatmatchControl.element;
       const beatmatchDetails = element('div', 'after-track-rule');
       const rampHint = element('p', 'muted');
       rampHint.setAttribute('role', 'status');
@@ -543,44 +546,26 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
           syncBeatmatch();
           commit();
         });
-      const styleField = element('fieldset', 'fade-style-options');
-      styleField.append(element('legend', 'field-label', t('outgoingFadeStyle')));
-      for (const [value, labelText] of [['inherit', t('useRoutineStyle')], ['fixed', t('crossfadeFixed')],
-        ['sweet', t('crossfadeSweet')]] as const) {
-        const label = element('label', 'switch-label');
-        const input = element('input');
-        input.type = 'radio';
-        input.name = `fade-style-${track.id}`;
-        input.value = value;
-        input.checked = value === style;
-        input.addEventListener('change', () => { if (input.checked && trackEditable()) { style = value; commit(); } });
-        label.append(input, element('span', '', labelText));
-        styleField.append(label);
-      }
-      const styleHint = element('p', 'muted', t('gapFadeHint'));
+      const styleField = selectInput(style, [
+        { value: 'inherit', label: t('useRoutineStyle') }, { value: 'fixed', label: t('crossfadeFixed') },
+        { value: 'sweet', label: t('crossfadeSweet') },
+      ] as const, value => { if (trackEditable()) { style = value; commit(); } });
+      const styleHint = element('p', 'muted hint', t('gapFadeHint'));
       styleHint.id = `fade-hint-${track.id}`;
       styleField.setAttribute('aria-describedby', styleHint.id);
-      afterPanel.replaceChildren(element('legend', 'field-label', t('afterTrack', { name: track.title })),
-        field(t('exportAfter'), choice), rule,
+      const choices = element('div', 'compact-row');
+      choices.append(field(t('afterFiller'), choice), field(t('outgoingFadeStyle'), styleField));
+      afterPanel.replaceChildren(element('legend', 'visually-hidden', t('afterTrack', { name: track.title })),
+        choices, rule,
         ...(index < routine.tracks.length - 1 ? [beatmatchLabel, beatmatchDetails, beatmatchBlockers] : []),
-        styleField, styleHint, afterError);
-      if (index === routine.tracks.length - 1) afterPanel.append(element('p', 'muted', t('dormantGap')));
-      afterPanel.append(element('p', 'muted', t('afterPanelHint')));
+        styleHint, afterError);
+      if (index === routine.tracks.length - 1) afterPanel.append(element('p', 'muted hint', t('dormantGap')));
       syncRule();
-      afterPanel.hidden = false;
-      afterButton.setAttribute('aria-expanded', 'true');
-      choice.focus({ preventScroll: true });
     };
-    const afterButton = iconButton(t('afterTrack', { name: track.title }), ChevronsRight, () => {
-      if (!afterPanel.hidden) closeAfterPanel();
-      else if (trackEditable()) openAfterPanel();
+    afterSection.element.addEventListener('toggle', () => {
+      if (afterSection.element.open) { if (!afterPanel.childElementCount) openAfterPanel(); }
+      else if (afterPanel.childElementCount) closeAfterPanel();
     });
-    afterButton.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); });
-    afterButton.append(element('span', '', t('fillerAndFade')));
-    afterButton.classList.toggle('icon-button', false);
-    afterButton.classList.add('after-track-button');
-    afterButton.setAttribute('aria-expanded', 'false');
-    afterButton.setAttribute('aria-controls', afterPanel.id);
     afterPanel.addEventListener('keydown', event => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -594,35 +579,22 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     });
     const syncAfterStatus = () => {
       const position = routine.tracks.indexOf(track);
-      const custom = track.after?.mode === 'custom';
-      const { filler, crossfade } = transitionAfter(routine, position);
-      const active = custom && position >= 0 && filler.mode !== 'none' && (filler.mode === 'hold' || filler.seconds > 0);
-      afterStatus.hidden = track.after === undefined || position < 0;
+      const after = track.after;
+      const { filler } = transitionAfter(routine, position < 0 ? 0 : position);
+      const active = after?.mode === 'custom' && position >= 0 && filler.mode !== 'none' && (filler.mode === 'hold' || filler.seconds > 0);
       afterStatus.classList.toggle('active', active);
-      afterButton.classList.toggle('custom-filler-active', active);
-      afterButton.disabled = !trackEditable() && afterPanel.hidden === true;
-      if (afterStatus.hidden) { afterButton.removeAttribute('aria-describedby'); return; }
-      afterButton.setAttribute('aria-describedby', afterStatus.id);
-      const label = t(track.after?.mode === 'inherit' ? 'gapInherited' : active ? 'customGapActive' : custom && position === routine.tracks.length - 1 ? 'customGapInactive' : 'customGapDisabled', { name: track.title });
-      if (afterLabel.textContent !== label) afterLabel.textContent = label;
-      const style = track.after?.crossfadeMode;
-      const beatmatch = track.after?.beatmatch;
-      const nextTrack = routine.tracks[position + 1];
-      const recommendation = nextTrack ? recommendedBeatmatchRampSeconds(track, nextTrack) : undefined;
-      afterDescription.hidden = !active && (!style || style === 'inherit') && !beatmatch;
-      if (!afterDescription.hidden) {
-        const description = [active ? t('customGapDetails', {
-          sound: filler.sound === 'recording' ? filler.recording?.name ?? t('customFillers') : t(filler.sound),
-          mode: filler.mode === 'hold' ? t('openHold') : t('exportSeconds', { seconds: formatNumber(filler.seconds) }),
-          gain: formatNumber((filler.gain ?? 1) * 100), fade: formatNumber(crossfade),
-        }) : '', style && style !== 'inherit' ? t(style === 'sweet' ? 'crossfadeSweet' : 'crossfadeFixed') : '',
-        beatmatch ? t('beatmatchActiveSummary', { seconds: beatmatch.rampSeconds ?? recommendation ?? 0 }) : ''].filter(Boolean).join(' / ');
-        if (afterDescription.textContent !== description) afterDescription.textContent = description;
-      }
+      const style = after?.crossfadeMode;
+      const parts = [
+        after?.mode === 'custom' ? t(active ? 'afterCustomFiller' : 'afterNoFiller') : after?.mode === 'none' ? t('afterNoFiller') : '',
+        style && style !== 'inherit' ? t(style === 'sweet' ? 'afterSweetFade' : 'afterFixedFade') : '',
+        after?.beatmatch ? t('afterBeatmatchOn') : '',
+      ].filter(Boolean);
+      afterSection.setStatus(parts.join(', ') || t('afterRoutineDefault'));
     };
     refreshers.push(syncAfterStatus);
-    const afterControls = element('div', 'after-track-controls');
-    afterControls.append(afterButton, afterStatus, afterPanel);
+    syncAfterStatus();
+    if (sectionsWereOpen.has(`${track.id}:after`)) { afterSection.element.open = true; openAfterPanel(); }
+    const afterControls = afterSection.element;
     const grid = element('div', 'field-grid');
     const rows = new Map<string, { row: HTMLDivElement; note: HTMLTextAreaElement; update: () => void }>();
     const cueRows = element('div', 'cue-rows');
@@ -653,9 +625,6 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       if (!reordering) mutate(() => orderRows(true));
     };
     const updatePreviews = () => { for (const row of rows.values()) row.update(); syncMarkers(); };
-    const stopTrackPreview = () => {
-      if (preview.getState().trackId === track.id) { auditionGeneration += 1; preview.stop(); }
-    };
     let loudnessGeneration = 0;
     let analyzing = false;
     let loudness: LoudnessEstimate | null = null;
@@ -677,7 +646,9 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       loudnessGeneration += 1; analyzing = false; loudness = null; errors(loudnessStatus).dismiss(); syncLoudness();
     };
     const gain = gainControl(t('trackGain'), () => track.gain ?? 1, value => {
-      stopTrackPreview(); track.gain = value; invalidateLoudness();
+      track.gain = value; invalidateLoudness(); syncAnalysisStatus();
+      // Live: retarget the playing preview instead of restarting it.
+      if (activeFor('track', track.id)) live.setLevel?.(value);
     });
     const analyze = iconButton(t('analyzeLoudness'), ScanLine, () => { void (async () => {
       if (!trackEditable() || analyzing || !context.analyzeLoudness) return;
@@ -706,10 +677,12 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     const applyGain = iconButton(t('applyGain'), Check, () => {
       if (!loudness || !loudnessCurrent() || analyzing) return;
       const value = Math.min(1.25, loudness.recommendedGain);
-      mutate(() => { stopTrackPreview(); track.gain = value; gain.sync(); invalidateLoudness(); });
+      mutate(() => { track.gain = value; gain.sync(); invalidateLoudness(); });
+      syncAnalysisStatus();
+      if (activeFor('track', track.id)) live.setLevel?.(value);
     }, true);
     const loudnessControls = element('div', 'loudness-analysis');
-    loudnessControls.append(analyze, applyGain, loudnessStatus, clippingWarning);
+    loudnessControls.append(applyGain, loudnessStatus, clippingWarning);
     cancelers.push(invalidateLoudness);
     refreshers.push(() => {
       if (!loudnessCurrent() && (analyzing || loudness)) invalidateLoudness();
@@ -719,7 +692,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     let detecting = false;
     let suggestion: BpmEstimate | null = null;
     let suggestedGrid: readonly [number | undefined, number] | null = null;
-    const detection = element('div', 'bpm-detection');
+    const detection = element('div', 'bpm-result');
     const detectedValues = element('p', 'preview-status');
     detectedValues.setAttribute('role', 'status');
     const showSuggestion = () => {
@@ -778,29 +751,47 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
         if (generation === detectionGeneration) { detecting = false; syncDetection(); }
       }
     })(); }, true);
-    const bpmInput = numberInput(track.bpm ?? Number.NaN, 40, 220, value => {
-      mutate(() => {
-        if (bpmInput.value.trim() === '') delete track.bpm; else track.bpm = value;
-        invalidateDetection(); updatePreviews(); refreshTiming();
-      });
-      refreshBeatmatchStatus();
+    const syncPlayback = () => playback.sync(track.targetBpm ?? track.bpm);
+    const pushLiveTempo = () => { syncAnalysisStatus(); if (activeFor('track', track.id)) live.setTargetBpm?.(track.targetBpm); };
+    const bpmInput = numberStepper({
+      label: t('sourceField'), value: track.bpm, min: 40, max: 220, step: 1, decimals: 1, buttons: false, editable: trackEditable,
+      change: value => {
+        mutate(() => { track.bpm = value; invalidateDetection(); updatePreviews(); refreshTiming(); });
+        syncPlayback(); syncTargetBpmNotice(); pushLiveTempo();
+        refreshBeatmatchStatus();
+      },
+      onClear: () => {
+        mutate(() => { delete track.bpm; invalidateDetection(); updatePreviews(); refreshTiming(); });
+        syncPlayback(); syncTargetBpmNotice(); pushLiveTempo();
+        refreshBeatmatchStatus();
+        return undefined;
+      },
+      committed: () => commitTiming(),
     });
-    bpmInput.required = false; bpmInput.value = track.bpm === undefined ? '' : String(track.bpm);
-    const targetBpmInput = numberInput(track.targetBpm ?? Number.NaN, 40, 220, value => {
-      mutate(() => {
-        if (targetBpmInput.value.trim() === '') delete track.targetBpm;
-        else {
-          track.targetBpm = value;
-          // Playback tempo fields exist only in schema 3; older routines upgrade on first use (never downgrade).
-          routine.schemaVersion = 3;
-        }
-        refreshTiming();
-      });
-      refreshBeatmatchStatus();
+    // Playback shows the source tempo until a different one is chosen; storing the source value clears the override.
+    const playback = numberStepper({
+      label: t('playbackField'), value: track.targetBpm ?? track.bpm, min: 40, max: 220, step: 1, decimals: 1, editable: trackEditable,
+      change: value => {
+        mutate(() => {
+          if (track.bpm !== undefined && value === track.bpm) delete track.targetBpm;
+          else {
+            track.targetBpm = value;
+            // Playback tempo fields exist only in schema 3; older routines upgrade on first use (never downgrade).
+            routine.schemaVersion = 3;
+          }
+          refreshTiming();
+        });
+        syncTargetBpmNotice(); pushLiveTempo();
+        refreshBeatmatchStatus();
+      },
+      onClear: () => {
+        mutate(() => { delete track.targetBpm; refreshTiming(); });
+        syncTargetBpmNotice(); pushLiveTempo();
+        refreshBeatmatchStatus();
+        return track.bpm;
+      },
     });
-    targetBpmInput.required = false;
-    targetBpmInput.value = track.targetBpm === undefined ? '' : String(track.targetBpm);
-    const targetBpmNotice = element('p', 'muted');
+    const targetBpmNotice = element('p', 'muted hint');
     targetBpmNotice.setAttribute('role', 'status');
     const syncTargetBpmNotice = () => {
       const target = track.targetBpm;
@@ -809,35 +800,37 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       if (!targetBpmNotice.hidden) targetBpmNotice.textContent =
         Math.abs(target! - source!) / source! > 0.2 ? t('targetBpmTempoLimit') : t('targetBpmPlanningOnly');
     };
-    targetBpmInput.addEventListener('input', syncTargetBpmNotice);
-    bpmInput.addEventListener('input', syncTargetBpmNotice);
     syncTargetBpmNotice();
-    refreshers.push(syncTargetBpmNotice);
-    const firstBeatInput = numberInput(track.firstBeat, 0, track.duration, value => {
-      mutate(() => {
-        track.firstBeat = Math.round(value * 100) / 100; invalidateDetection(); updatePreviews(); refreshTiming();
-      });
-      syncGridConfirmation();
-      refreshBeatmatchStatus();
+    refreshers.push(() => { syncTargetBpmNotice(); syncPlayback(); });
+    const firstBeatInput = numberStepper({
+      label: t('firstBeatShort'), value: track.firstBeat, min: 0, max: track.duration, step: 0.1, decimals: 2, unit: t('secondsUnit'),
+      editable: trackEditable,
+      change: value => {
+        mutate(() => {
+          track.firstBeat = Math.round(value * 100) / 100; invalidateDetection(); updatePreviews(); refreshTiming();
+        });
+        syncGridConfirmation();
+        refreshBeatmatchStatus();
+      },
+      committed: () => commitTiming(),
     });
-    for (const input of [bpmInput, firstBeatInput]) {
-      input.addEventListener('change', commitTiming);
-      input.addEventListener('blur', commitTiming);
-    }
+    refreshers.push(() => { bpmInput.sync(track.bpm); firstBeatInput.sync(track.firstBeat); });
     const apply = iconButton(t('applyBpm'), Check, () => {
       if (!suggestionCurrent() || detecting) return;
       const estimate = suggestion!;
       mutate(() => {
         track.bpm = estimate.bpm;
         track.firstBeat = Math.round(estimate.firstBeat * 100) / 100;
-        bpmInput.value = String(track.bpm);
-        firstBeatInput.value = String(track.firstBeat);
+        bpmInput.sync(track.bpm);
+        firstBeatInput.sync(track.firstBeat);
         invalidateDetection();
         updatePreviews();
         orderRows(true);
       });
+      syncPlayback();
       syncGridConfirmation();
       syncTargetBpmNotice();
+      pushLiveTempo();
       refreshBeatmatchStatus();
     }, true);
     const alternatives = element('select');
@@ -852,13 +845,21 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     let taps: number[] = [];
     const setBpm = (value: number) => {
       if (!Number.isFinite(value) || value < 40 || value > 220) return;
-      mutate(() => { track.bpm = Math.round(value * 10) / 10; bpmInput.value = String(track.bpm); invalidateDetection(); updatePreviews(); orderRows(true); });
+      mutate(() => { track.bpm = Math.round(value * 10) / 10; bpmInput.sync(track.bpm); invalidateDetection(); updatePreviews(); orderRows(true); });
+      syncPlayback();
       syncTargetBpmNotice();
+      pushLiveTempo();
       refreshBeatmatchStatus();
     };
-    const tempoTools = element('div', 'action-row');
-    tempoTools.append(iconButton(t('halfBpm'), Minus, () => { if (track.bpm !== undefined) setBpm(track.bpm / 2); }, true),
-      iconButton(t('doubleBpm'), Plus, () => { if (track.bpm !== undefined) setBpm(track.bpm * 2); }, true),
+    const textButton = (label: string, hint: string, action: () => void) => {
+      const button = element('button', 'button labeled tempo-button', label);
+      button.type = 'button'; button.title = hint; button.addEventListener('click', action);
+      return button;
+    };
+    const tempoTools = element('div', 'tempo-actions');
+    tempoTools.append(detect,
+      textButton(t('halfBpm'), t('halfBpmHint'), () => { if (trackEditable() && track.bpm !== undefined) setBpm(track.bpm / 2); }),
+      textButton(t('doubleBpm'), t('doubleBpmHint'), () => { if (trackEditable() && track.bpm !== undefined) setBpm(track.bpm * 2); }),
       iconButton(t('tapTempo'), Hand, () => {
         if (!trackEditable()) return;
         const now = performance.now();
@@ -866,7 +867,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
         taps.push(now); taps = taps.slice(-9);
         if (taps.length >= 3) setBpm(60000 * (taps.length - 1) / (now - taps[0]!));
       }, true));
-    detection.append(detect, alternatives, apply, detectedValues, tempoTools);
+    detection.append(alternatives, apply, detectedValues);
     refreshers.push(() => {
       if (!trackEditable() && (detecting || suggestion)) invalidateDetection();
       syncDetection();
@@ -945,38 +946,17 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
     refreshers.push(() => {
       if (editingDetails && (routine.locked || routine.published || !(context.canEdit?.() ?? true))) setEditing(false);
     });
-    const gridConfirmed = element('input');
-    gridConfirmed.type = 'checkbox';
-    gridConfirmed.checked = track.beatGridConfirmed === true;
-    const gridConfirmation = element('label', 'switch-label');
-    gridConfirmation.append(gridConfirmed, element('span', '', t('confirmZeroFirstBeat')));
-    syncGridConfirmation = () => { gridConfirmation.hidden = track.firstBeat !== 0 && !gridConfirmed.checked; };
+    const gridConfirmed = switchControl(t('confirmZeroFirstBeat'), track.beatGridConfirmed === true, checked => {
+      mutate(() => { if (checked) track.beatGridConfirmed = true; else delete track.beatGridConfirmed; });
+      refreshBeatmatchStatus();
+    }, trackEditable);
+    const gridConfirmation = gridConfirmed.element;
+    gridConfirmation.classList.add('grid-confirmation');
+    syncGridConfirmation = () => { gridConfirmation.hidden = track.firstBeat !== 0 && !gridConfirmed.input.checked; };
     syncGridConfirmation();
-    gridConfirmed.addEventListener('change', () => mutate(() => {
-      if (gridConfirmed.checked) track.beatGridConfirmed = true;
-      else delete track.beatGridConfirmed;
-    }));
-    gridConfirmed.addEventListener('change', () => refreshBeatmatchStatus());
-    const stepTargetBpm = (delta: number) => {
-      if (!trackEditable()) return;
-      const base = Number.isFinite(targetBpmInput.valueAsNumber) ? targetBpmInput.valueAsNumber : track.bpm;
-      if (base === undefined || !Number.isFinite(base)) return;
-      const next = Math.min(220, Math.max(40, Math.round((base + delta) * 100) / 100));
-      targetBpmInput.value = String(next);
-      targetBpmInput.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    const targetBpmDown = iconButton(t('decreaseTargetBpm'), Minus, () => stepTargetBpm(-1));
-    const targetBpmUp = iconButton(t('increaseTargetBpm'), Plus, () => stepTargetBpm(1));
-    targetBpmInput.id = `target-bpm-${track.id}`;
-    const targetBpmLabel = element('label', 'field-label', t('targetBpmField'));
-    targetBpmLabel.htmlFor = targetBpmInput.id;
-    const targetBpmStepper = element('div', 'stepper');
-    targetBpmStepper.append(targetBpmDown, targetBpmInput, targetBpmUp);
-    const targetBpmField = element('div', 'field');
-    targetBpmField.append(targetBpmLabel, targetBpmStepper);
-    const tempoFields = element('div', 'field-grid');
-    tempoFields.append(field(t('bpm'), bpmInput), targetBpmField, targetBpmNotice,
-      field(t('firstBeat'), firstBeatInput), gridConfirmation);
+    // Rows: Source | Playback; Detect | 1/2x | 2x | Tap; First beat (+ confirmation when it is 0).
+    const tempoFields = element('div', 'tempo-block');
+    tempoFields.append(bpmInput.element, playback.element, tempoTools, targetBpmNotice, detection, firstBeatInput.element, gridConfirmation);
     refreshers.push(syncGridConfirmation);
     const cueList = element('div', 'cue-editor');
     cueList.append(element('h3', '', t('cues')));
@@ -1123,16 +1103,30 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       progressAdd.disabled = addCue.disabled;
       const author = context.canEdit?.() ?? true;
       tools.hidden = !author; addCue.hidden = !author; progressAdd.hidden = !author;
-      detection.hidden = !author; loudnessControls.hidden = !author;
+      tempoTools.hidden = !author; detection.hidden = !author; analyze.hidden = !author; loudnessControls.hidden = !author;
     });
     cueList.append(cueRows, addCue);
-    const analysis = element('details', 'analysis-details');
+    const analysisSection = sectionDisclosure(t('analysis'), 'analysis-details');
+    analysisSection.element.dataset.section = `${track.id}:analysis`;
+    analysisSection.element.open = sectionsWereOpen.has(`${track.id}:analysis`);
+    const syncAnalysisStatus = () => {
+      const level = t('percent', { count: formatNumber((track.gain ?? 1) * 100) });
+      const tempo = track.targetBpm !== undefined && track.targetBpm !== track.bpm
+        ? `${track.bpm === undefined ? '' : `${formatNumber(track.bpm)}→`}${formatNumber(track.targetBpm)}`
+        : track.bpm === undefined ? '' : formatNumber(track.bpm);
+      analysisSection.setStatus(tempo ? t('analysisStatus', { tempo, level }) : t('analysisStatusLevel', { level }));
+    };
+    syncAnalysisStatus();
+    refreshers.push(syncAnalysisStatus);
     const tempoGroup = element('fieldset', 'analysis-group');
-    tempoGroup.append(element('legend', '', t('tempo')), tempoFields, detection);
+    tempoGroup.append(element('legend', '', t('tempo')), tempoFields);
     const levelsGroup = element('fieldset', 'analysis-group');
-    levelsGroup.append(element('legend', '', t('levels')), gain.element, loudnessControls);
+    const levelRow = element('div', 'level-row');
+    levelRow.append(gain.element, analyze);
+    levelsGroup.append(element('legend', '', t('levels')), levelRow, loudnessControls);
     for (const group of [tempoGroup, levelsGroup]) { group.disabled = !editable(); contentFields.push(group); }
-    analysis.append(element('summary', '', t('analysis')), tempoGroup, levelsGroup);
+    analysisSection.body.append(tempoGroup, levelsGroup);
+    const analysis = analysisSection.element;
     trackFields.append(tools, facts, grid, analysis, afterControls, cueList);
     body.append(auditionControls, trackFields);
     details.append(body);
@@ -1225,7 +1219,10 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       value => mutate(() => { stopFiller(); routine.filler.mode = value; syncFiller(); }))),
     field(t('fillerDuration'), duration), bpmField, field(t('fillerSound'), sound),
     field(t('crossfadeMode'), fadeMode), fadeField, field(t('skipFade'), skipSeconds),
-    gainControl(t('fillerGain'), () => routine.filler.gain ?? 1, value => { stopFiller(); routine.filler.gain = value; }).element,
+    gainControl(t('fillerGain'), () => routine.filler.gain ?? 1, value => {
+      routine.filler.gain = value;
+      if (activeFor('filler')) live.setLevel?.(value);
+    }).element,
   );
   syncFiller();
   transitionFields.append(fillerFields);
@@ -1258,7 +1255,6 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   setButtonIcon(reviewedBadge, Check);
   transitionSummaryRow.append(transitionSummaryText, reviewedBadge);
   const reviewActions = element('div', 'transition-review-actions');
-  let reviewState = isTransitionsReviewed(routine);
   const markReviewed = iconButton(t('markReviewed'), Check, () => {
     if (!available()) return;
     setTransitionsReviewed(routine, true);
@@ -1270,48 +1266,55 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   reviewActions.append(markReviewed);
   const syncReview = () => {
     const reviewed = isTransitionsReviewed(routine);
-    if (reviewState && !reviewed) transitionDetails.open = true;
-    reviewState = reviewed;
     transitionSummaryText.textContent = transitionSummary(routine);
     reviewedBadge.hidden = !reviewed;
     reviewActions.hidden = reviewed || !(context.canEdit?.() ?? true);
   };
   refreshers.push(() => { markReviewed.disabled = !available(); syncReview(); });
   syncReview();
-  const reviewedBeforeRender = isTransitionsReviewed(routine);
-  transitionDetails.open = reviewedBeforeRender
-    ? transitionsWereOpen ?? false : transitionsWereReviewed || (transitionsWereOpen ?? true);
+  // Closed by default and never opened automatically; only the user's own choice persists across re-renders.
+  transitionDetails.open = transitionsWereOpen ?? false;
+  transitionDetails.className = 'transition-details track-section';
   transitionDetails.append(transitionSummaryRow, transitionFields, fillerPreview, reviewActions);
   transitions.append(transitionDetails);
   const beeps = element('section', 'editor-section');
   beeps.id = 'routine-alert-section';
   beeps.tabIndex = -1;
-  beeps.append(element('h2', '', t('alerts')));
-  const beepDetails = element('details', 'settings-disclosure beep-details');
+  const beepSection = sectionDisclosure(t('alerts'), 'beep-details');
+  const beepDetails = beepSection.element;
   beepDetails.open = beepsWereOpen ?? false;
-  const beepSummary = element('summary');
   const syncBeeps = () => {
-    beepSummary.textContent = [
+    beepSection.setStatus([
       routine.beepEvery > 0 ? t('beepRepeatSummary', { time: formatTime(routine.beepEvery) }) : '',
       routine.beepRemaining > 0 ? t('beepCountdownSummary', { time: formatTime(routine.beepRemaining) }) : '',
       (routine.beepOnceRemaining ?? 0) > 0 ? t('beepWarningSummary', { time: formatTime(routine.beepOnceRemaining!) }) : '',
-    ].filter(Boolean).join(' / ') || t('beepTimersOff');
+    ].filter(Boolean).join(' / ') || t('beepTimersOff'));
   };
   refreshers.push(syncBeeps);
   syncBeeps();
-  const beepFields = element('div', 'field-grid');
+  // One row: Repeat | Countdown @ | Single warning (all seconds, 0 shows "off"), then the volume.
+  const beepStepper = (label: string, read: () => number, max: number, assign: (value: number) => void) => {
+    const stepper = numberStepper({
+      label, value: read(), min: 0, max, step: 1, decimals: 2, unit: t('secondsUnit'), offLabel: t('off'), editable,
+      change: next => mutate(() => assign(next)),
+    });
+    refreshers.push(() => stepper.sync(read()));
+    return stepper.element;
+  };
+  const beepFields = element('div', 'beep-row');
   beepFields.append(
-    field(t('beepEvery'), numberInput(routine.beepEvery, 0, 7200, value => mutate(() => { routine.beepEvery = value; }))),
-    field(t('beepRemaining'), numberInput(routine.beepRemaining, 0, 1200, value => mutate(() => { routine.beepRemaining = value; }))),
-    field(t('beepOnceRemaining'), numberInput(routine.beepOnceRemaining ?? 0, 0, 1200,
-      value => mutate(() => { routine.beepOnceRemaining = value; }))),
-    makeRange(t('beepVolume'), 0, 100, Math.round((routine.beepVolume ?? DEFAULT_BEEP_VOLUME) * 100),
-      value => mutate(() => { routine.beepVolume = value / 100; })),
+    beepStepper(t('beepEvery'), () => routine.beepEvery, 7200, value => { routine.beepEvery = value; }),
+    beepStepper(t('beepRemaining'), () => routine.beepRemaining, 1200, value => { routine.beepRemaining = value; }),
+    beepStepper(t('beepOnceRemaining'), () => routine.beepOnceRemaining ?? 0, 1200, value => { routine.beepOnceRemaining = value; }),
   );
+  // Volume snaps to 5% steps and sounds a beep at the chosen level once the change is committed.
+  const beepVolume = makeRange(t('beepVolume'), 0, 100, Math.round((routine.beepVolume ?? DEFAULT_BEEP_VOLUME) * 20) * 5,
+    value => mutate(() => { routine.beepVolume = value / 100; }), 'percent', 5,
+    value => { if (editable()) live.playBeep?.(value / 100); });
   const alertFields = content(t('alerts'));
-  alertFields.append(beepFields);
-  beepDetails.append(beepSummary, alertFields);
-  beeps.append(beepDetails);
+  alertFields.append(beepFields, beepVolume);
+  beepSection.body.append(alertFields);
+  beeps.append(element('h2', 'visually-hidden', t('alerts')), beepDetails);
   if (context.beforeTracks) form.append(context.beforeTracks);
   form.append(tracks);
   if (context.afterTracks) form.append(context.afterTracks);

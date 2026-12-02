@@ -4,10 +4,16 @@ Private household fitness-class PWA. Public code, private music.
 
 ## Workflow Review
 
-September 17 source changes add a dedicated **Playlists** workspace with
+Version 0.3.0 moves playlists and uploaded audio into **Library**, with collapsible
+Playlists, Songs and Fillers sections. Uploaded songs retain BPM and loudness
+analysis for future selections. Routine tracks use compact tempo, level,
+filler/fade and beep controls; walk-in/out sections start collapsed and each has
+one phase-volume slider. See the [current user guide](docs/user-guide.md).
+
+The **Playlists** section provides a dedicated workspace with
 local-first saving, numbered/duration song rows, preview transport, compact levels
-and the shared Add track menu. Routine deletion is visible in its footer and
-chooser. **Settings > Uploaded audio** manages song/filler metadata, upload and
+and the shared Add track menu (audio library, Plex or device). Routine deletion is visible in its footer and
+chooser. **Library > Songs / Fillers** manages song/filler metadata, upload and
 preview; unused-only logical deletion requires the server activation gate in
 [api/README.md](api/README.md#admission-and-activation-gate). This implementation
 is still undergoing integration and remote verification, not a release receipt.
@@ -93,15 +99,15 @@ The standalone local build does not contact Azure or Plex and has no cloud login
 - Practice progress seeking and draggable/keyboard-adjustable cue markers on matching unlocked drafts; playback-only Class Mode with larger next-move text, source-song attribution and countdown.
 - Independent periodic, per-second countdown and single remaining-time warning beeps; coincident alerts merge.
 - Deterministic filler: none, timed, or hold until Continue; crossfades, speech-volume reduction and separate beep controls. Hold shows a blank read-only duration, retaining Timed timing internally. Sound labels include actual source duration in parentheses; shorter sounds repeat to the timed duration or until Continue/phase advance without changing recorded tempo.
-- Song/filler/Settings-playlist content gains use 0-125% sliders with percentage readouts underneath, normal color through 100% and a red transition above it. Adopted walk-in/out songs have their own sliders in the Routine; changing them does not edit the source playlist. 100% is unity. Legacy stored gains above 125% are preserved and visibly warned until explicitly adjusted, not silently clamped; the adjustment is undoable. Remote interaction and layout acceptance remain pending.
+- Song/filler/playlist content gains use linear 0-125% sliders with inline percentage readouts. Adjust playlist song levels in Library; Routines shows the adopted song list and a volume slider for the whole walk-in/out phase. 100% is unity. Legacy stored gains above 125% remain unchanged until explicitly adjusted.
 - Each song's header Filler action can inherit the routine default, disable its gap, or configure its own sound, level, mode and crossfade.
-- The four Class sequence checkboxes and existing crossfades remain. Phase sections have matching spacing before/after Track order, separated from Routine name. Choose distinct saved playlists, configure held filler, adjust adopted song levels, Save once, then Teach and wait for automatic preparation. Walk-in repeats until explicit advance; walk-out plays once. Settings alone manages reusable playlists. Adoption copies a saved playlist into the Routine; later library changes require explicit reselection and Save.
+- The four Class sequence checkboxes and existing crossfades remain. Phase sections have matching spacing before/after Track order, separated from Routine name. Choose saved playlists, configure held filler and phase volume, Save once, then Teach and wait for automatic preparation. Walk-in repeats until explicit advance; walk-out plays once. Library manages reusable playlists. Adoption copies a saved playlist into the Routine; later library changes require explicit reselection and Save.
 - When both phases use the same saved playlist revision, walk-out starts at the song after the one playing when walk-in advances. After the last song it starts at the first; otherwise it plays the remaining songs once.
 - Close routine (editor heading; also New routine in the Open different routine dialog) offers Save/Discard changes/Cancel. A durable local save with Cloud pending permits close; local-save failure blocks it. Confirm stopping active audio. Completed Close releases playback and clears active Edit/Teach selection, not saved routines, pending work or audio.
 - Stop rewinds the current song silently, preserving its phase and later queued music. Previous restarts the song, or selects the previous song in that list when pressed within its first second. Both controls work in Practice and Class Mode.
 - Full-track BS.1770/EBU R128 loudness measurement is separate from recommendations: -8 LUFS reference, +/-3 LU deadband (-11 to -5, inclusive). Normal songs stay at 100%. Quiet outliers target -11, capped at 1.25 and available -1 dBFS sample-peak headroom; headroom at or below unity means no boost, not forced attenuation. Loud outliers target -5 with the smaller of desired gain and headroom. Clipping-risk warnings remain separate. Apply is explicit; raw measurements are hash-checked against current audio and recommendations recomputed. This is not a true-peak limiter or a promise of perfectly equal or clip-free mixes.
 - Recorded **Lo-fi instrumental (CC0)** filler is pinned at measured 120 BPM with moderate confidence and a plausible half-time 60 reading; its 16-second audio stays at original tempo/pitch. Synthetic built-ins display their generator BPM without analysis. No recorded BPM matching/time-stretch is applied.
-- Settings filler library: add, preview, analyze BPM with confidence/manual Apply, analyze level, and remove custom recordings. BPM metadata is separate from immutable audio; inconclusive values stay unknown. Hosted choices are Cloud-wide; standalone choices are device-local. Removal archives without breaking saved references or deleting audio.
+- Library > Fillers: upload, preview, scan BPM/loudness, edit metadata and remove unused recordings. Metadata is separate from immutable audio; inconclusive values stay unknown. Hosted choices are Cloud-wide; standalone recordings remain device-local.
 - Share icon beside the routine title opens Excel/PDF choices with existing field/filename dialogs. Both export locally without uploading data or including audio; Share is not Save or Publish.
 - Global and inline operational error text expires 30 seconds after its latest occurrence, with deadline checks when a background tab becomes visible. Replacement/dismissal/disposal cancels stale timers; validation, pending saves, authentication and playback safety state remain in force. Decision dialogs do not expire.
 - Light/dark, seven accent colors, high contrast and adjustable progress height; US English.
@@ -161,13 +167,14 @@ Practice seeking changes transport only; dragging a cue changes the matching unl
 
 ## Filler Library
 
-Use **Settings > Filler library** to import a named recording, preview it, refresh the cloud list, or confirm removal. Owners/editors manage the shared library; playback-only accounts use recordings referenced by published routines. The standalone library belongs only to this browser. Built-in sounds remain separate and are not deleted by library removal.
+Use **Library > Fillers** to import a recording, preview it, scan BPM/loudness, refresh the cloud list, or confirm unused-only removal. Owners/editors manage the shared library; playback-only accounts use recordings referenced by published routines. The standalone library belongs only to this browser and retains its local recording controls. Built-in sounds remain available in routine filler choices and are not deleted by library removal.
 
 On Routines, choose the recording in default/per-song/pre/post filler and set its
 level and timed/hold behavior. Recordings repeat at original pitch/tempo; arbitrary
 uploads may click at loop boundaries and are not automatically made seamless.
-A cold preview first prepares the recording, then asks for another tap to start
-audio. Automatic routine preparation downloads missing selected recordings before
+Routine filler auditions may first prepare a cold recording and ask for another
+tap to start audio; Library previews use the shared Play/Pause controls.
+Automatic routine preparation downloads missing selected recordings before
 declaring readiness; fully prepared playback needs no network requests.
 
 Removing a filler hides it from future library choices but retains its immutable audio and metadata for saved, locked, published and already-running routines. Such routines display their retained selection; no fallback sound is substituted. Removal does not reclaim billed storage or refund upload reservations. Physical unreferenced-asset cleanup remains separate future work. Input limits match song intake: 32 MiB source, six minutes, mono/stereo; normalized cached/cloud bytes can reach 128 MiB subject to decoded-memory checks. Browser and decoder overhead exceed that decoded-input limit; real device testing is required.

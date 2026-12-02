@@ -88,6 +88,10 @@ export interface RoutineSequence {
   after?: Filler;
   walkOut?: RoutinePlaylist;
   crossfade: number;
+  /** Linear volume multiplier for the walk-in phase, finite 0..1.25; absent = 1. */
+  walkInGain?: number;
+  /** Linear volume multiplier for the walk-out phase, finite 0..1.25; absent = 1. */
+  walkOutGain?: number;
 }
 
 export interface Routine {
@@ -230,8 +234,11 @@ export function validateRoutine(routine: Routine): string[] {
   if (routine.sequence !== undefined) {
     const sequence = routine.sequence;
     if (!sequence || typeof sequence !== 'object' || Array.isArray(sequence)
-      || Object.keys(sequence).some(key => !['walkIn', 'before', 'after', 'walkOut', 'crossfade'].includes(key))) errors.push('Invalid routine sequence');
+      || Object.keys(sequence).some(key => !['walkIn', 'before', 'after',       'walkOut', 'crossfade', 'walkInGain', 'walkOutGain'].includes(key))) errors.push('Invalid routine sequence');
     else {
+            for (const phaseGain of [sequence.walkInGain, sequence.walkOutGain]) {
+              if (phaseGain !== undefined && (typeof phaseGain !== 'number' || !nonnegative(phaseGain) || phaseGain > 1.25)) errors.push('Invalid phase gain');
+            }
       if (!nonnegative(sequence.crossfade) || sequence.crossfade > 12) errors.push('Invalid class fade');
       for (const filler of [sequence.before, sequence.after]) {
         if (filler !== undefined && (!filler || filler.mode !== 'hold'

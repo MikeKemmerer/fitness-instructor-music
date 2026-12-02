@@ -13,7 +13,22 @@ import { BlobConflict, type BlobStore, type StoredBlob } from '../api/src/cloud/
 import { CLOUD_SESSION_DURATION_MS } from '../shared/cloud-contract';
 import type { FillerRecording } from '../shared/routine';
 import type { PlaylistWorkingCopy, RoutineWorkingCopy } from '../frontend/src/offline';
-import { gainToPosition } from '../frontend/src/ui';
+// Gain sliders are linear: the slider position is the percentage.
+const gainToPosition = (gain: number) => Math.round(gain * 100);
+
+// Phase sections and Library sections are shared disclosures that start collapsed.
+async function openPhaseSection(region: Locator) {
+  const details = region.locator('details.phase-disclosure');
+  if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator(':scope > summary').click();
+}
+async function openTransitions(page: Page) {
+  const details = page.locator('#panel-edit .transition-details');
+  if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator(':scope > summary').click();
+}
+async function openLibrarySection(page: Page, name: 'Playlists' | 'Songs' | 'Fillers') {
+  const details = page.locator('#panel-playlists > details.track-section').filter({ has: page.locator(':scope > summary', { hasText: name }) });
+  if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator(':scope > summary').click();
+}
 
 const dist = process.env.HOSTED_TEST_DIST ? resolve(process.env.HOSTED_TEST_DIST)
   : fileURLToPath(new URL('../frontend/dist/', import.meta.url));
@@ -744,7 +759,18 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     expect(await records(page)).toMatchObject({ routineWorkingCopies: 1, tracks: 2 });
     await login(page, 'editor');
     expect(JSON.parse((await page.evaluate(() => localStorage.getItem('fitness-hosted-user')))!)).toMatchObject({ id: 'editor' });
-    expect(Object.values(await records(page)).every(count => count === 0)).toBe(true);
+    expect(Object.entries(await records(page)).filter(([store]) => store !== 'meta').every(([, count]) => count === 0)).toBe(true);
+    const metadata = await page.evaluate(async () => new Promise<Array<[IDBValidKey, unknown]>>((accept, reject) => {
+      const request = indexedDB.open('fitness-rehearsal'); request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const database = request.result; const transaction = database.transaction('meta');
+        const keys = transaction.objectStore('meta').getAllKeys(), values = transaction.objectStore('meta').getAll();
+        transaction.oncomplete = () => { database.close(); accept(keys.result.map((key, index) => [key, values.result[index]])); };
+        transaction.onabort = () => { database.close(); reject(transaction.error); };
+      };
+    }));
+    // The new account may initialize its empty derived catalog, but no private metadata may survive.
+    expect(metadata.every(([key, value]) => key === 'playlistCatalogBuilt' && value === '1')).toBe(true);
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
     await browserExpect(page.locator('details[data-track-id]')).toHaveCount(0);
   }));
@@ -852,7 +878,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
   test('playlist saved queue survives reload and reconnect uploads only saved content without replacing a routine or later unsaved edits', () => withHosted(async ({ page, context, calls }) => {
     page.on('dialog', dialog => dialog.accept()); await login(page); await demo(page); await upload(page); await ready(page);
     const routinePointers = await activeRoutinePointers(page); const routineCopies = await workingCopies(page);
-    await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
     const panel = page.locator('#panel-playlists');
     await panel.getByRole('button', { name: 'New music playlist', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Saved lobby');
@@ -868,7 +894,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const pending = (await playlistWorkingCopies(page))[0]!; expect(pending.cloudBaseRevision).toBeNull(); expect(pending.pendingCloud).toBe(true);
     await panel.getByRole('button', { name: 'Close playlist', exact: true }).click();
     await browserExpect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
-    await page.reload(); await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+    await page.reload(); await page.getByRole('tab', { name: 'Library', exact: true }).click();
     await panel.getByRole('button', { name: 'Open Saved lobby', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Unsaved lobby changes');
     const beforeResume = calls.length; await context.setOffline(false);
@@ -899,7 +925,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
   test('class authors prepare cold drafts and players restore exact published setups after source republish offline', () => withHosted(async ({ page, browser, origin, calls }) => {
     page.on('dialog', dialog => dialog.accept());
     await login(page, 'editor'); await demo(page); await upload(page);
-    await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
     const panel = page.locator('#panel-playlists');
     await panel.getByRole('button', { name: 'New music playlist', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Shared lobby');
@@ -915,11 +941,13 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const sequence = page.getByRole('region', { name: 'Class sequence', exact: true });
     await sequence.getByRole('checkbox', { name: 'Walk-in music', exact: true }).check();
     const arrival = page.getByRole('region', { name: 'Walk-in music', exact: true });
+    await openPhaseSection(arrival);
     await browserExpect(arrival.getByRole('combobox', { name: 'Music playlist', exact: true }).locator('option')).toHaveCount(2);
     await arrival.getByRole('combobox', { name: 'Music playlist', exact: true }).selectOption({ label: 'Shared lobby / Cloud / Draft' });
     await sequence.getByRole('checkbox', { name: 'Pre-routine filler', exact: true }).check();
     await sequence.getByRole('checkbox', { name: 'Post-routine filler', exact: true }).check();
     await sequence.getByRole('checkbox', { name: 'Walk-out music', exact: true }).check();
+    await openPhaseSection(page.getByRole('region', { name: 'Walk-out music', exact: true }));
     await page.getByRole('region', { name: 'Walk-out music', exact: true })
       .getByRole('combobox', { name: 'Music playlist', exact: true }).selectOption({ label: 'Shared lobby / Cloud / Draft' });
     await browserExpect(sequence.getByRole('checkbox', { checked: true })).toHaveCount(4);
@@ -1036,6 +1064,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await timing.fill(originalTime); await timing.press('Tab');
     await page.locator('.analysis-details > summary').first().click();
     await setSlider(page.getByRole('slider', { name: 'Track level', exact: true }).first(), Number('1.25') * 100);
+    await openTransitions(page);
     await setSlider(page.getByRole('slider', { name: 'Filler level', exact: true }), Number('0.65') * 100);
     await upload(page);
     expect(calls.filter(call => call.path.startsWith('/api/routines/') && call.method === 'PUT' && call.status === 200)).toHaveLength(1);
@@ -1063,6 +1092,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await player.locator('.analysis-details > summary').first().click();
     await browserExpect(player.getByRole('slider', { name: 'Track level', exact: true }).first()).toHaveValue('125');
     await browserExpect(player.getByRole('slider', { name: 'Track level', exact: true }).first()).toBeDisabled();
+    await openTransitions(player);
     await browserExpect(player.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.65)));
     await browserExpect(player.locator('#panel-edit .draft-identity')).toContainText('Published');
     await browserExpect(player.locator('#panel-edit .draft-identity')).toContainText('Last saved:');
@@ -1108,8 +1138,8 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
 
   test('uploaded audio manager serially uploads songs, edits catalog-only metadata and contains mobile actions', () => withHosted(async ({ page, calls }) => {
     await login(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const manager = page.locator('.media-library');
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    const manager = page.locator('.media-library[data-kind="song"]');
     const start = calls.length;
     await manager.locator('summary').first().click();
     await browserExpect(manager.getByRole('button', { name: 'Refresh audio', exact: true })).toBeEnabled();
@@ -1120,8 +1150,8 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     ]);
     await manager.getByRole('button', { name: 'Upload tracks', exact: true }).click();
     await browserExpect(manager.locator('.media-status')).toHaveText('Upload batch completed.');
-    await browserExpect(manager.locator('.media-row:not(.media-heading)')).toHaveCount(2);
-    const row = manager.locator('.media-row').filter({ hasText: 'House-one.wav' });
+    await browserExpect(manager.locator('.media-row')).toHaveCount(2);
+    let row = manager.locator('.media-row').filter({ hasText: 'House-one' });
     await row.getByRole('button', { name: 'Edit audio metadata', exact: true }).click();
     const dialog = manager.getByRole('dialog', { name: 'Edit audio metadata', exact: true });
     await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('<House practice>');
@@ -1129,6 +1159,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await dialog.getByRole('spinbutton', { name: 'BPM', exact: true }).fill('126');
     const uploads = calls.filter(call => call.path === '/api/media/uploads' && call.method === 'POST').length;
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    row = manager.locator('.media-row').filter({ hasText: '<House practice>' });
     await browserExpect(dialog).toHaveCount(0); await browserExpect(row).toContainText('<House practice>');
     await browserExpect(row).toContainText('<Artist>'); await browserExpect(row).toContainText('126');
     expect(await row.locator('script,img').count()).toBe(0);
@@ -1148,7 +1179,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await browserExpect.poll(() => calls.slice(start).filter(call => call.method === 'DELETE').map(call => call.status)).toEqual([503]);
     await browserExpect(deletion.getByRole('button', { name: 'Delete audio', exact: true })).toBeDisabled();
     await deletion.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await browserExpect(manager.locator('.media-row:not(.media-heading)')).toHaveCount(2);
+    await browserExpect(manager.locator('.media-row')).toHaveCount(2);
     const removed = calls.slice(start).find(call => call.method === 'DELETE')!;
     expect((await page.request.get(`${removed.path}/metadata`)).status()).toBe(200);
   }));
@@ -1156,10 +1187,9 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
   test('cold Prepare preserves playing audio on failure, then a fresh local draft reuses the referenced exact ID without filler allocation', () => withHosted(async ({ page, browser, origin, calls, expire }) => {
     page.on('dialog', dialog => dialog.accept());
     await login(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const library = page.getByRole('region', { name: 'Filler library', exact: true });
-    const manager = page.locator('.media-library');
-    await manager.locator('summary').first().click(); await manager.getByRole('tab', { name: 'Fillers', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    const manager = page.locator('.media-library[data-kind="filler"]');
+    await manager.locator('summary').first().click();
     await manager.getByLabel('Choose audio files', { exact: true }).setInputFiles({ name: 'UserFiller.wav', mimeType: 'audio/wav', buffer: fillerWav() });
     await manager.getByRole('button', { name: 'Upload fillers', exact: true }).click();
     await browserExpect(manager.locator('.media-status')).toHaveText('Upload batch completed.');
@@ -1172,6 +1202,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await login(author, 'editor'); await demo(author); await play(author);
     const elapsed = await progress(author);
     await author.getByRole('tab', { name: 'Routines', exact: true }).click();
+    await openTransitions(author);
     await author.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption(`recording:${recording.id}`);
     await author.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('timed');
     await author.route(`**/api/media/${recording.asset.id}`, route => route.fulfill({ status: 500,
@@ -1200,6 +1231,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await deletion.getByRole('button', { name: 'Cancel', exact: true }).click();
     await author.reload();
     await author.getByRole('tab', { name: 'Routines', exact: true }).click();
+    await openTransitions(author);
     await browserExpect(author.getByRole('combobox', { name: 'Filler sound', exact: true }).locator('option:checked')).toHaveText('UserFiller (1 s)');
     await author.getByRole('textbox', { name: 'Routine name', exact: true }).fill('Retained recording');
     const freshSave = calls.length;
@@ -1225,27 +1257,35 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await device.close();
   }, true));
 
-  test('UserFiller shares across authors, uses two-tap downloaded preview and blocks deletion while published/playable', () => withHosted(async ({ page, browser, origin, calls }) => {
+  test('UserFiller uses shared Library metadata and preview controls and blocks deletion while published/playable', () => withHosted(async ({ page, browser, origin, calls }) => {
     const wav = fillerWav();
     const observe = async (target: Page) => target.addInitScript(() => {
       const probe = { starts: 0, stops: 0 };
       Object.assign(window, { fillerProbe: probe });
       const start = AudioBufferSourceNode.prototype.start, stop = AudioBufferSourceNode.prototype.stop;
       AudioBufferSourceNode.prototype.start = function (...args) {
-        if (this.loop && this.buffer?.duration === 1) probe.starts++;
+        if (this.buffer?.duration === 1) probe.starts++;
         return start.apply(this, args);
       };
       AudioBufferSourceNode.prototype.stop = function (...args) {
-        if (this.loop && this.buffer?.duration === 1) probe.stops++;
+        if (this.buffer?.duration === 1) probe.stops++;
         return stop.apply(this, args);
       };
     });
     const probe = (target: Page) => target.evaluate(() => (window as unknown as { fillerProbe: { starts: number; stops: number } }).fillerProbe);
-    const library = (target: Page) => target.getByRole('region', { name: 'Filler library', exact: true });
+    const library = (target: Page) => target.locator('.media-library[data-kind="filler"]');
+    const editBpm = async (target: Page, expected: string | undefined, bpm: string) => {
+      await library(target).getByRole('button', { name: 'Edit audio metadata', exact: true }).click();
+      const dialog = library(target).getByRole('dialog', { name: 'Edit audio metadata', exact: true });
+      if (expected !== undefined) await browserExpect(dialog.getByLabel('BPM', { exact: true })).toHaveValue(expected);
+      await dialog.getByLabel('BPM', { exact: true }).fill(bpm);
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await browserExpect(dialog).toHaveCount(0);
+    };
     await observe(page); await login(page); await demo(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const manager = page.locator('.media-library');
-    await manager.locator('summary').first().click(); await manager.getByRole('tab', { name: 'Fillers', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    const manager = page.locator('.media-library[data-kind="filler"]');
+    await manager.locator('summary').first().click();
     const writesBefore = calls.filter(call => call.method === 'POST').length;
     await manager.getByLabel('Choose audio files', { exact: true }).setInputFiles({ name: 'UserFiller.wav', mimeType: 'audio/wav', buffer: wav });
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(writesBefore);
@@ -1254,47 +1294,33 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const catalog = await (await page.request.get('/api/fillers')).json();
     const recording = catalog.fillers[0] as FillerRecording;
     expect(recording).toMatchObject({ name: 'UserFiller', duration: 1 });
-    await browserExpect(library(page).locator('.filler-builtins li')).toHaveText([
-      'Lo-fi instrumental (CC0): 120 BPM', 'Synthetic soft: 100 BPM', 'Synthetic bright: 100 BPM', 'Synthetic drums: 100 BPM', 'Silence: BPM not measured',
-    ]);
-    const analysisPath = `/api/fillers/${recording.id}/analysis`;
-    await library(page).getByRole('combobox', { name: 'Custom recordings', exact: true }).selectOption({ label: 'UserFiller (1 s)' });
-    await browserExpect(library(page).getByLabel('Recording BPM', { exact: true })).toBeEnabled();
-    await library(page).getByLabel('Recording BPM', { exact: true }).fill('120');
-    expect((await (await page.request.get(analysisPath)).json()).analysis).toBeNull();
-    await library(page).getByRole('button', { name: 'Apply BPM metadata', exact: true }).click();
-    await browserExpect(library(page).locator('.filler-library-feedback')).toHaveText('BPM metadata saved');
-    expect((await (await page.request.get(analysisPath)).json()).analysis).toEqual({ bpm: 120, analyzer: 'manual', sha256: recording.asset.sha256 });
-    await library(page).getByRole('button', { name: 'Preview filler', exact: true }).click();
-    await browserExpect(library(page).locator('.filler-library-feedback')).toHaveText('Recording ready. Tap Preview filler to play.');
-    await library(page).getByRole('button', { name: 'Preview filler', exact: true }).click();
+    await browserExpect(page.locator('#panel-playlists .filler-library')).toHaveCount(0);
+    const metadataPath = `/api/library/fillers/${recording.id}/metadata`;
+    await editBpm(page, undefined, '120');
+    expect((await (await page.request.get(metadataPath)).json()).metadata.bpm).toBe(120);
+    await library(page).getByRole('button', { name: 'Play preview', exact: true }).click();
     await browserExpect.poll(async () => (await probe(page)).starts).toBe(1);
-    await library(page).getByRole('button', { name: 'Stop filler preview', exact: true }).click();
     const authorDevice = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true });
     const author = await authorDevice.newPage();
     await observe(author); await login(author, 'editor');
     await author.getByRole('tab', { name: 'Routines', exact: true }).click();
     await author.getByRole('button', { name: 'New routine', exact: true }).click();
+    await openTransitions(author);
     await browserExpect(author.getByRole('combobox', { name: 'Filler sound', exact: true }).locator('option').filter({ hasText: /^UserFiller \(1 s\)$/ })).toHaveCount(1);
-    await author.getByRole('tab', { name: 'Settings', exact: true }).click();
-    await author.locator('.media-library > summary').click();
-    await browserExpect(library(author).getByRole('button', { name: 'Refresh filler library', exact: true })).toBeEnabled();
-    await library(author).getByRole('combobox', { name: 'Custom recordings', exact: true }).selectOption({ label: 'UserFiller (1 s)' });
-    await browserExpect(library(author).getByLabel('Recording BPM', { exact: true })).toHaveValue('120');
-    await library(author).getByLabel('Recording BPM', { exact: true }).fill('60');
-    await library(author).getByRole('button', { name: 'Apply BPM metadata', exact: true }).click();
-    await browserExpect(library(author).locator('.filler-library-feedback')).toHaveText('BPM metadata saved');
-    expect((await (await page.request.get(analysisPath)).json()).analysis).toEqual({ bpm: 60, analyzer: 'manual', sha256: recording.asset.sha256 });
+    await author.getByRole('tab', { name: 'Library', exact: true }).click();
+    await author.locator('.media-library[data-kind="filler"] > summary').click();
+    await editBpm(author, '120', '60');
+    expect((await (await page.request.get(metadataPath)).json()).metadata.bpm).toBe(60);
     const downloadStart = calls.length;
-    await library(author).getByRole('button', { name: 'Preview filler', exact: true }).click();
-    await browserExpect(library(author).locator('.filler-library-feedback')).toHaveText('Recording ready. Tap Preview filler to play.');
     expect((await probe(author)).starts).toBe(0);
-    expect(calls.slice(downloadStart).filter(call => call.path.startsWith(`/api/media/${recording.asset.id}`)).every(call => call.status === 200)).toBe(true);
-    expect((await audio(author))).toHaveLength(1);
-    await library(author).getByRole('button', { name: 'Preview filler', exact: true }).click();
+    await library(author).getByRole('button', { name: 'Play preview', exact: true }).click();
     await browserExpect.poll(async () => (await probe(author)).starts).toBe(1);
-    await library(author).getByRole('button', { name: 'Stop filler preview', exact: true }).click();
+    const downloads = calls.slice(downloadStart).filter(call => call.path.startsWith(`/api/media/${recording.asset.id}`));
+    expect(downloads.length).toBeGreaterThanOrEqual(2);
+    expect(downloads.every(call => call.status === 200)).toBe(true);
+    expect((await audio(author))).toHaveLength(1);
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+    await openTransitions(page);
     const sound = page.getByRole('combobox', { name: 'Filler sound', exact: true });
     await sound.selectOption({ label: 'UserFiller (1 s)' });
     await setSlider(page.getByRole('slider', { name: 'Filler level', exact: true }), Number('0.5') * 100);
@@ -1313,35 +1339,35 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await page.getByRole('slider', { name: 'Seek current song', exact: true }).press('End');
     await browserExpect(page.locator('.playing-title')).toHaveText('Filler');
     const playing = await probe(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    await browserExpect(library(page).getByRole('button', { name: 'Refresh filler library', exact: true })).toBeEnabled();
-    await library(page).getByRole('combobox', { name: 'Custom recordings', exact: true }).selectOption({ label: 'UserFiller (1 s)' });
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    await browserExpect(library(page).getByRole('button', { name: 'Refresh audio', exact: true })).toBeEnabled();
     await manager.getByRole('button', { name: 'Delete audio', exact: true }).click();
     const deletion = manager.getByRole('dialog', { name: 'Delete audio', exact: true });
     await browserExpect(deletion).toContainText('In use. Deletion is blocked.');
     await browserExpect(deletion.getByRole('button', { name: 'Delete audio', exact: true })).toBeDisabled();
     await deletion.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await probe(page)).toEqual(playing);
-    await library(author).getByRole('button', { name: 'Refresh filler library', exact: true }).click();
-    await browserExpect(library(author).getByRole('combobox', { name: 'Custom recordings', exact: true }).locator('option')).toHaveCount(2);
+    await library(author).getByRole('button', { name: 'Refresh audio', exact: true }).click();
+    await browserExpect(library(author).locator('.media-row')).toHaveCount(1);
     const clock = await page.locator('.class-clock').textContent();
-    await page.route('**/api/fillers', route => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'forbidden' }) }));
-    await library(page).getByRole('button', { name: 'Refresh filler library', exact: true }).click();
-    await browserExpect(library(page).locator('.filler-library-status')).toContainText('Cloud access denied');
+    await page.route('**/api/library/fillers', route => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'forbidden' }) }));
+    await library(page).getByRole('button', { name: 'Refresh audio', exact: true }).click();
+    await browserExpect(library(page).locator('.media-status')).toContainText('Cloud access denied');
     await browserExpect(page.locator('.class-clock')).not.toHaveText(clock!);
     expect(await probe(page)).toEqual(playing);
-    await page.unroute('**/api/fillers');
+    await page.unroute('**/api/library/fillers');
     const device = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true });
     const player = await device.newPage();
     await observe(player); await login(player, 'player');
     const playerStart = calls.length;
-    await player.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await player.getByRole('tab', { name: 'Library', exact: true }).click();
     await browserExpect(library(player)).toBeHidden();
     await player.getByRole('tab', { name: 'Routines', exact: true }).click();
     await player.getByRole('button', { name: 'Refresh cloud', exact: true }).click();
     const publication = (await (await page.request.get('/api/routines?published=true')).json()).routines[0] as { id: string; revision: number };
     const publicationId = publication.id;
     await player.locator('.routine-library-rows').getByRole('button', { name: 'Open Two-song practice', exact: true }).click();
+    await openTransitions(player);
     await browserExpect(player.getByRole('combobox', { name: 'Filler sound', exact: true }).locator('option:checked')).toHaveText('UserFiller (1 s)');
     await browserExpect(player.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.5)));
     const assetGets = calls.slice(playerStart).filter(call => call.path.startsWith(`/api/media/${recording.asset.id}`));

@@ -5,7 +5,6 @@ import { pdfText } from './pdf-text';
 import type { Routine } from '../shared/routine';
 import type { RoutineWorkingCopy } from '../frontend/src/offline';
 import type { ClassSetup, MusicPlaylist } from '../shared/class-plan';
-import { gainToPosition, positionToGain } from '../frontend/src/ui';
 
 const { unzipSync } = createRequire(new URL('../frontend/package.json', import.meta.url))('fflate') as {
   unzipSync(bytes: Uint8Array): Record<string, Uint8Array>;
@@ -39,6 +38,19 @@ async function automaticReady(page: Page) {
   await expect(page.getByRole('button', { name: 'Start class', exact: true })).toBeEnabled();
 }
 
+// Phase sections (walk-in/out, fillers) and Library sections are shared disclosures that start collapsed.
+async function openDisclosure(details: Locator) {
+  if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator(':scope > summary').click();
+}
+async function openPhase(region: Locator) { await openDisclosure(region.locator('details.phase-disclosure')); }
+async function openLibrarySection(page: Page, name: 'Playlists' | 'Songs' | 'Fillers') {
+  await openDisclosure(page.locator('#panel-playlists > details.track-section').filter({ has: page.locator(':scope > summary', { hasText: name }) }));
+}
+
+// The gain sliders are linear: the slider position is the percentage.
+const gainToPosition = (gain: number) => Math.round(gain * 100);
+const positionToGain = (position: number) => position / 100;
+
 async function setSlider(control: Locator, percent: number) {
   await expect(control).toBeEnabled();
   const isGain = await control.evaluate(node => Boolean(node.closest('.gain-control')));
@@ -54,6 +66,7 @@ const trackOrder = (page: Page) => page.locator('details[data-track-id]').evalua
 test('R17 R18 R22 held duration, percentage controls and transient errors preserve underlying editor state', async ({ page }) => {
   await demo(page);
   const edit = page.locator('#panel-edit');
+  await openDisclosure(edit.locator('.transition-details'));
   const duration = edit.getByRole('spinbutton', { name: 'Filler duration (seconds)', exact: true });
   const mode = edit.getByRole('combobox', { name: 'Filler mode', exact: true });
   await mode.selectOption('timed'); await duration.fill('37');
@@ -61,6 +74,8 @@ test('R17 R18 R22 held duration, percentage controls and transient errors preser
   await mode.selectOption('timed'); await expect(duration).toHaveValue('37');
   await edit.getByRole('checkbox', { name: 'Pre-routine filler', exact: true }).check();
   await edit.getByRole('checkbox', { name: 'Post-routine filler', exact: true }).check();
+  await openPhase(edit.getByRole('region', { name: 'Pre-routine filler', exact: true }));
+  await openPhase(edit.getByRole('region', { name: 'Post-routine filler', exact: true }));
   for (const card of await edit.locator('details[data-track-id]').all()) {
     if (!await card.evaluate(node => (node as HTMLDetailsElement).open)) await card.locator(':scope > summary').click();
     const analysis = card.locator('.analysis-details');
@@ -75,10 +90,10 @@ test('R17 R18 R22 held duration, percentage controls and transient errors preser
   }
   const first = edit.locator('details[data-track-id]').first();
   const title = await first.locator('.track-title').textContent();
-  const afterToggle = first.locator('..').getByRole('button', { name: `Filler & fade after ${title}`, exact: true });
+  const afterToggle = first.locator('..').locator('.after-details > summary');
   await afterToggle.click();
   const gap = first.locator('..').getByRole('group', { name: `Filler & fade after ${title}`, exact: true });
-  await gap.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
+  await gap.getByRole('combobox', { name: 'Filler', exact: true }).selectOption('custom');
   await setSlider(gap.getByRole('slider', { name: 'Filler level', exact: true }), 70);
   await afterToggle.click(); await expect(gap).toBeHidden();
   await automaticReady(page);
@@ -181,9 +196,19 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.screenshot({ path: testInfo.outputPath(`unified-${viewport.width}.png`), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await edit.getByRole('button', { name: 'Close routine', exact: true }).click();
+    // Dialog buttons share one wrapping row: no overlap and no horizontal scroll at this viewport.
+    const actionRow = page.getByRole('dialog').locator('.dialog-actions');
+    await expect(actionRow).toBeVisible();
+    const boxes = (await actionRow.getByRole('button').all()).map(async button => (await button.boundingBox())!);
+    const rects = await Promise.all(boxes);
+    expect(rects.length).toBeGreaterThanOrEqual(3);
+    for (const [index, a] of rects.entries()) for (const b of rects.slice(index + 1)) {
+      expect(a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5).toBe(true);
+    }
+    expect(await actionRow.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
     await expect(edit.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
-    await page.reload(); await page.getByRole('tab', { name: 'Routines', exact: true }).click();
     await expect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -620,7 +645,7 @@ test('mobile layout, theme preferences, and plain-text cue content', async ({ pa
   await expect(page.getByLabel('High contrast', { exact: true })).toBeChecked();
   for (const viewport of [{ width: 320, height: 700 }, { width: 844, height: 390 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
-    for (const tab of ['Teach', 'Routines', 'Playlists', 'Settings']) {
+    for (const tab of ['Teach', 'Routines', 'Library', 'Settings']) {
       await page.getByRole('tab', { name: tab, exact: true }).click();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     }
@@ -662,13 +687,13 @@ test('song preview captures cues, sorts committed times, and retains locked beep
   await row.getByLabel('Value', { exact: true }).press('Tab');
   await expect(song.locator('.cue-row').last()).toHaveAttribute('data-cue-id', cueId!);
   await page.locator('.beep-details > summary').click();
-  await page.getByRole('spinbutton', { name: 'Single warning (seconds remaining)', exact: true }).fill('5');
+  await page.getByRole('spinbutton', { name: 'Single warning', exact: true }).fill('5');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(page.locator(`[data-cue-id="${cueId}"]`).getByLabel('Beep at cue')).toBeChecked();
   await page.locator('.beep-details > summary').click();
-  await expect(page.getByRole('spinbutton', { name: 'Single warning (seconds remaining)', exact: true })).toHaveValue('5');
+  await expect(page.getByRole('spinbutton', { name: 'Single warning', exact: true })).toHaveValue('5');
   await openRoutineActions(page);
   await page.getByRole('button', { name: 'Save and lock', exact: true }).click();
   await expect(song.getByLabel('Beep at cue').first()).toBeDisabled();
@@ -729,6 +754,7 @@ test('filler audition and playback-only class view work in portrait and landscap
   await page.addInitScript(() => Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { value: undefined }));
   await page.setViewportSize({ width: 390, height: 844 });
   await demo(page);
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await page.getByRole('button', { name: 'Preview filler', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Stop filler preview', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Stop filler preview', exact: true }).click();
@@ -767,9 +793,10 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   await routineName.fill('Unsaved routine retained');
   await page.getByRole('region', { name: 'Class sequence', exact: true }).getByRole('checkbox', { name: 'Walk-in music', exact: true }).check();
   const phase = page.getByRole('region', { name: 'Walk-in music', exact: true });
+  await openPhase(phase);
   await phase.getByRole('button', { name: 'Manage music playlists', exact: true }).click();
   const panel = page.locator('#panel-playlists');
-  await expect(page.getByRole('tab', { name: 'Playlists', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tab', { name: 'Library', exact: true })).toHaveAttribute('aria-selected', 'true');
   await panel.getByRole('button', { name: 'New music playlist', exact: true }).click();
   await panel.getByLabel('Playlist name', { exact: true }).fill('Arrival');
   await panel.locator('summary[aria-label="Add track"]').click();
@@ -811,7 +838,7 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
     const level = panel.locator('.gain-control').first();
     const [label, slider] = await Promise.all([level.locator('.gain-percent').boundingBox(), level.locator('input[type=range]').boundingBox()]);
     expect(Math.abs(label!.y + label!.height / 2 - (slider!.y + slider!.height / 2)), 'track level stays on one line').toBeLessThan(8);
-    for (const selector of ['#app > input[type=file]', '#panel-playlists input[type=file]']) {
+    for (const selector of ['#app > input[type=file]', '#panel-playlists input.visually-hidden[type=file]']) {
       const dimensions = await page.locator(selector).evaluate(node => {
         const bounds = node.getBoundingClientRect();
         return { width: bounds.width, height: bounds.height };
@@ -841,7 +868,7 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   await expect(page.locator('#panel-edit .draft-status')).not.toContainText('Unsaved');
   const adopted = (await savedTracks(page)).routines.find(value => value.name === 'Unsaved routine retained')!.sequence!.walkIn!;
   expect(adopted.tracks.map(track => track.id)).not.toEqual(saved.envelope.playlist.tracks.map(track => track.id));
-  await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
   await panel.getByLabel('Playlist name', { exact: true }).fill('Arrival revised');
   await setSlider(panel.getByRole('slider', { name: 'Track level', exact: true }).first(), 75);
   await panel.getByRole('button', { name: 'Close playlist', exact: true }).click();
@@ -858,7 +885,7 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   expect((await readCopies())[0]!.envelope.playlist.id).toBe(saved.envelope.playlist.id);
   expect((await savedTracks(page)).routines.find(value => value.name === 'Unsaved routine retained')!.sequence!.walkIn).toEqual(adopted);
   expect(await page.evaluate(() => (window as unknown as { playlistAudioProbe: { starts: number } }).playlistAudioProbe.starts)).toBe(0);
-  const playlistTab = page.getByRole('tab', { name: 'Playlists', exact: true }); await playlistTab.focus(); await playlistTab.press('ArrowRight');
+  const playlistTab = page.getByRole('tab', { name: 'Library', exact: true }); await playlistTab.focus(); await playlistTab.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'Settings', exact: true })).toBeFocused();
   await page.getByRole('tab', { name: 'Settings', exact: true }).press('Home'); await expect(page.getByRole('tab', { name: 'Teach', exact: true })).toBeFocused();
   expect(errors).toEqual([]);
@@ -882,7 +909,7 @@ test('empty optional playlists cannot be adopted and disabling them prepares the
   const saved = await savedTracks(page);
   const routine = saved.routines[0]!;
   expect(routine.tracks.length).toBeGreaterThan(0);
-  await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
   const library = page.locator('#panel-playlists');
   await library.getByRole('button', { name: 'New music playlist', exact: true }).click();
   await library.getByLabel('Playlist name', { exact: true }).fill('Empty optional playlist');
@@ -892,6 +919,7 @@ test('empty optional playlists cannot be adopted and disabling them prepares the
   const sequence = page.getByRole('region', { name: 'Class sequence', exact: true });
   for (const label of ['Walk-in music', 'Walk-out music']) {
     await sequence.getByRole('checkbox', { name: label, exact: true }).check();
+    await openPhase(page.getByRole('region', { name: label, exact: true }));
     await page.getByRole('region', { name: label, exact: true }).getByRole('combobox', { name: 'Music playlist', exact: true })
       .selectOption({ label: 'Empty optional playlist / Local / Draft' });
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
@@ -923,7 +951,7 @@ test('empty optional playlists cannot be adopted and disabling them prepares the
 test('independent local playlist copied into one routine prepares silently and requires explicit running phase advance', async ({ page }) => {
   page.on('dialog', dialog => dialog.accept());
   await demo(page);
-  await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
   const setupLibrary = page.locator('#panel-playlists');
   await setupLibrary.getByRole('button', { name: 'New music playlist', exact: true }).click();
   await setupLibrary.getByLabel('Playlist name', { exact: true }).fill('Lobby');
@@ -938,6 +966,7 @@ test('independent local playlist copied into one routine prepares silently and r
   await expect(page.locator('.notice [role=status]')).toHaveText('Playlist saved on this device.');
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await page.getByRole('region', { name: 'Class sequence', exact: true }).getByRole('checkbox', { name: 'Walk-in music', exact: true }).check();
+  await openPhase(page.getByRole('region', { name: 'Walk-in music', exact: true }));
   await page.getByRole('region', { name: 'Walk-in music', exact: true })
     .getByRole('combobox', { name: 'Music playlist', exact: true }).selectOption({ label: 'Lobby / Local / Draft' });
   await page.locator('#panel-edit .routine-name-field').getByRole('textbox', { name: 'Routine name', exact: true }).fill('Morning');
@@ -973,6 +1002,7 @@ test('inline phase checkboxes configure the class in chronological order and per
   await sequence.getByRole('checkbox', { name: 'Walk-in music', exact: true }).check();
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   const arrival = page.getByRole('region', { name: 'Walk-in music', exact: true });
+  await openPhase(arrival);
   await arrival.getByRole('button', { name: 'Manage music playlists', exact: true }).click();
   const library = page.locator('#panel-playlists');
   for (const title of ['Arrival playlist', 'Departure playlist']) {
@@ -998,9 +1028,11 @@ test('inline phase checkboxes configure the class in chronological order and per
     await sequence.getByRole('checkbox', { name: label, exact: true }).check();
   }
   const departure = page.getByRole('region', { name: 'Walk-out music', exact: true });
+  await openPhase(departure);
   await departure.getByRole('combobox', { name: 'Music playlist', exact: true }).selectOption({ label: 'Departure playlist / Local / Draft' });
   const before = page.getByRole('region', { name: 'Pre-routine filler', exact: true });
   const after = page.getByRole('region', { name: 'Post-routine filler', exact: true });
+  await openPhase(before); await openPhase(after);
   await before.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('soft');
   await after.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
   await sequence.getByRole('checkbox', { name: 'Pre-routine filler', exact: true }).uncheck();
@@ -1061,10 +1093,10 @@ test('full class workflow uses saved references, silent practice and real audio 
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).fill('0:00.5');
   await first.locator('.cue-row').getByLabel('Value', { exact: true }).press('Tab');
   if (!await first.evaluate(node => (node as HTMLDetailsElement).open)) await first.locator(':scope > summary').click();
-  const afterToggle = first.locator('..').getByRole('button', { name: 'Filler & fade after Routine A.wav', exact: true });
+  const afterToggle = first.locator('..').locator('.after-details > summary');
   await afterToggle.click();
   const gap = first.locator('..').getByRole('group', { name: 'Filler & fade after Routine A.wav', exact: true });
-  await gap.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
+  await gap.getByRole('combobox', { name: 'Filler', exact: true }).selectOption('custom');
   await gap.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
   await gap.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
   await gap.getByRole('spinbutton', { name: 'Fade length or Sweet maximum (seconds)', exact: true }).fill('0');
@@ -1088,7 +1120,7 @@ test('full class workflow uses saved references, silent practice and real audio 
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   const library = page.locator('#panel-playlists');
-  await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
   await expect(library).toBeVisible();
   await library.getByRole('button', { name: 'New music playlist', exact: true }).click();
   await library.getByLabel('Playlist name', { exact: true }).fill('Lobby pair');
@@ -1121,12 +1153,14 @@ test('full class workflow uses saved references, silent practice and real audio 
   for (const [label, name] of [['Walk-in music', 'Lobby pair'], ['Walk-out music', 'Departure pair']]) {
     await sequence.getByRole('checkbox', { name: label!, exact: true }).check();
     const phase = page.getByRole('region', { name: label!, exact: true });
+    await openPhase(phase);
     const select = phase.getByRole('combobox', { name: 'Music playlist', exact: true });
     await expect(select.locator('option')).toHaveCount(3);
     await select.selectOption({ label: `${name} / Local / Draft` });
   }
   for (const label of ['Pre-routine filler', 'Post-routine filler']) {
     await sequence.getByRole('checkbox', { name: label, exact: true }).check();
+    await openPhase(page.getByRole('region', { name: label, exact: true }));
     await page.getByRole('region', { name: label, exact: true }).getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('soft');
   }
   await sequence.getByLabel('Crossfade (seconds)', { exact: true }).fill('0');
@@ -1199,10 +1233,10 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   const first = page.locator(`details[data-track-id="${id}"]`);
   const title = await first.locator('.track-title').textContent();
   if (!await first.evaluate(node => (node as HTMLDetailsElement).open)) await first.locator(':scope > summary').click();
-  const afterToggle = page.locator(`.track-card[data-track-id="${id}"]`).getByRole('button', { name: `Filler & fade after ${title}`, exact: true });
+  const afterToggle = page.locator(`.track-card[data-track-id="${id}"] .after-details > summary`);
   await afterToggle.click();
   const panel = page.locator(`.track-card[data-track-id="${id}"]`).getByRole('group', { name: `Filler & fade after ${title}`, exact: true });
-  await panel.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('custom');
+  await panel.getByRole('combobox', { name: 'Filler', exact: true }).selectOption('custom');
   await panel.getByRole('combobox', { name: 'Filler mode', exact: true }).selectOption('hold');
   await panel.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('drums');
   await panel.getByRole('combobox', { name: 'Filler sound', exact: true }).press('Escape'); await expect(panel).toBeHidden(); await expect(afterToggle).toBeFocused();
@@ -1210,8 +1244,7 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   await expect(first).toHaveAttribute('open');
   await expect(indicator).toBeVisible();
   await expect(indicator).toHaveClass(/active/);
-  await expect(indicator).toContainText(`Custom filler after ${title}`);
-  await expect(indicator).toContainText('Synthetic drums / Until Continue');
+  await expect(indicator).toContainText('Custom filler');
   await expect(page.locator(`.track-card[data-track-id="${id}"] .after-track-status`)).toBeVisible();
   await first.locator(':scope > summary').click();
   await expect(first).not.toHaveAttribute('open');
@@ -1224,18 +1257,19 @@ test('custom filler summary follows its track while collapsed, reordered and rel
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('custom-filler-mobile.png') });
   await first.getByRole('button', { name: `Reorder ${title}`, exact: true }).press('ArrowDown');
-  await expect(indicator).toContainText('inactive on the last track');
+  await expect(indicator).toContainText('No filler');
   await expect(indicator).not.toHaveClass(/active/);
   await page.locator(`details[data-track-id="${id}"]`).getByRole('button', { name: `Reorder ${title}`, exact: true }).press('ArrowUp');
   await expect(indicator).toHaveClass(/active/);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
-  await expect(indicator).toContainText('Synthetic drums / Until Continue');
+  await expect(indicator).toContainText('Custom filler');
   if (!await first.evaluate(node => (node as HTMLDetailsElement).open)) await first.locator(':scope > summary').click();
   await afterToggle.click();
-  await panel.getByRole('combobox', { name: 'After-track rule', exact: true }).selectOption('inherit');
-  await expect(indicator).toBeHidden();
+  await panel.getByRole('combobox', { name: 'Filler', exact: true }).selectOption('inherit');
+  await expect(indicator).not.toHaveClass(/active/);
+  await expect(indicator).not.toContainText('Custom filler');
 });
 
 test('Settings disables demo loading persistently without deleting existing routines', async ({ page }) => {
@@ -1357,7 +1391,7 @@ test('Stop and Previous retain the current track in Practice and Class Mode', as
 test('playlist and class authoring recover independent copies with undo after save', async ({ page }) => {
   page.on('dialog', dialog => dialog.accept());
   await demo(page);
-  await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
   const library = page.locator('#panel-playlists');
   await library.getByRole('button', { name: 'New music playlist', exact: true }).click();
   const playlistName = library.getByLabel('Playlist name', { exact: true });
@@ -1455,11 +1489,12 @@ test('real drum BPM analysis and recorded filler work from the editor', async ({
   const drum = page.locator('details[data-track-id]').nth(1);
   await drum.locator(':scope > summary').click();
   await drum.locator('.analysis-details > summary').click();
-  await drum.getByRole('button', { name: 'Detect BPM', exact: true }).click();
-  await expect(drum.locator('.bpm-detection')).toContainText('Estimated BPM: 120', { timeout: 30000 });
+  await drum.getByRole('button', { name: 'Detect', exact: true }).click();
+  await expect(drum.locator('.bpm-result')).toContainText('Estimated BPM: 120', { timeout: 30000 });
   await drum.getByRole('button', { name: 'Apply BPM and first beat', exact: true }).click();
-  await expect(drum.getByRole('spinbutton', { name: 'Source BPM', exact: true })).toHaveValue('120');
-  expect(Number(await drum.getByLabel('First beat (seconds)', { exact: true }).inputValue())).toBeLessThan(0.1);
+  await expect(drum.getByRole('spinbutton', { name: 'Source', exact: true })).toHaveValue('120');
+  expect(Number(await drum.getByRole('spinbutton', { name: 'First beat', exact: true }).inputValue())).toBeLessThan(0.1);
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await page.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('lofi');
   await expect(page.getByRole('spinbutton', { name: 'Filler BPM', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Preview filler', exact: true }).click();
@@ -1471,6 +1506,7 @@ test('real drum BPM analysis and recorded filler work from the editor', async ({
   await context.setOffline(true);
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await page.getByRole('button', { name: 'Preview filler', exact: true }).click();
   await expect(page.locator('.filler-preview')).toContainText('Playing');
   await page.getByRole('button', { name: 'Stop filler preview', exact: true }).click();
@@ -1502,7 +1538,8 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(sampleRate * 2, 40);
   for (let frame = 0; frame < sampleRate; frame++) wav.writeInt16LE(Math.round(6000 * Math.sin(2 * Math.PI * 220 * frame / sampleRate)), 44 + frame * 2);
   await demo(page);
-  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
+  await openLibrarySection(page, 'Fillers');
   const library = page.getByRole('region', { name: 'Filler library', exact: true });
   await expect(library.locator('.filler-builtins li')).toHaveText([
     'Lo-fi instrumental (CC0): 120 BPM', 'Synthetic soft: 100 BPM', 'Synthetic bright: 100 BPM', 'Synthetic drums: 100 BPM', 'Silence: BPM not measured',
@@ -1523,6 +1560,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   }
   await page.reload();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   const sound = page.getByRole('combobox', { name: 'Filler sound', exact: true });
   await expect(sound.locator('option').filter({ hasText: /^UserFiller \(1 s\)$/ })).toHaveCount(1);
   await sound.selectOption({ label: 'UserFiller (1 s)' });
@@ -1543,7 +1581,8 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   await expect.poll(async () => (await probe()).starts).toBeGreaterThan(0);
   const playing = await probe();
   const clock = await page.locator('.class-clock').textContent();
-  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
+  await openLibrarySection(page, 'Fillers');
   await expect(library.getByRole('button', { name: 'Refresh filler library', exact: true })).toBeEnabled();
   await recordings.selectOption({ label: 'UserFiller (1 s)' });
   page.once('dialog', async dialog => { expect(dialog.message()).toContain('UserFiller'); await dialog.dismiss(); });
@@ -1556,6 +1595,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   expect(await probe()).toEqual(playing);
   await expect(page.locator('.class-clock')).not.toHaveText(clock!);
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await expect(sound.locator('option:checked')).toHaveText('UserFiller (1 s)');
   await expect(page.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.5)));
   await page.getByRole('tab', { name: 'Teach', exact: true }).click();
@@ -1600,7 +1640,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   await page.goto('/');
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await automaticReady(page);
-  expect(await page.evaluate(async () => (await indexedDB.databases()).find(database => database.name === 'fitness-rehearsal')?.version)).toBe(8);
+  expect(await page.evaluate(async () => (await indexedDB.databases()).find(database => database.name === 'fitness-rehearsal')?.version)).toBe(9);
   await context.setOffline(true);
   await page.reload();
   const failures: string[] = [];
@@ -1612,6 +1652,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
     window.fetch = (...args) => { requests.push(String(args[0])); return fetcher(...args); };
   });
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await expect(sound.locator('option:checked')).toHaveText('UserFiller (1 s)');
   await page.getByRole('button', { name: 'Preview filler', exact: true }).click();
   await expect(page.locator('.notice [role="status"]')).toHaveText('Recording ready. Tap Preview filler to play.');
@@ -1635,6 +1676,7 @@ test('downloads selected Excel columns and an offline PDF workout packet', async
   await page.getByRole('textbox', { name: 'Move / note', exact: true }).first().fill(note);
   await page.locator('.analysis-details > summary').first().click();
   await setSlider(page.getByRole('slider', { name: 'Track level', exact: true }).first(), Number('1.25') * 100);
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await setSlider(page.getByRole('slider', { name: 'Filler level', exact: true }), Number('0.65') * 100);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.export-section')).not.toHaveAttribute('open', '');
@@ -1749,7 +1791,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   const analysis = song.locator('.analysis-details');
   await expect(analysis).not.toHaveAttribute('open');
   await analysis.locator(':scope > summary').click();
-  await song.getByRole('spinbutton', { name: 'Source BPM', exact: true }).fill('120');
+  await song.getByRole('spinbutton', { name: 'Source', exact: true }).fill('120');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('count');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('timestamp');
   await expect(row.getByLabel('Value', { exact: true })).toHaveValue('1:05.5');
@@ -1764,19 +1806,21 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await song.getByRole('button', { name: 'Delete cue', exact: true }).first().click();
   await expect(song.locator('.cue-row')).toHaveCount(2);
   await song.getByRole('button', { name: 'Pause preview', exact: true }).click();
-  await song.getByRole('button', { name: 'Analyze loudness', exact: true }).click();
+  await song.getByRole('button', { name: 'Analyze', exact: true }).click();
   const apply = song.getByRole('button', { name: 'Apply recommended level', exact: true });
   await expect(apply).toBeEnabled({ timeout: 30000 });
   await expect(song.locator('.loudness-analysis')).toContainText('LUFS');
   await apply.click();
   const gain = await song.getByRole('slider', { name: 'Track level', exact: true }).inputValue();
   expect(Number(gain)).toBeGreaterThan(0); expect(Number(gain)).toBeLessThanOrEqual(125);
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await setSlider(page.getByRole('slider', { name: 'Filler level', exact: true }), Number('0.65') * 100);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.notice [role=status]')).toHaveText('Routine saved locally.');
   await page.reload(); await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await song.locator('.analysis-details > summary').click();
   await expect(song.getByRole('slider', { name: 'Track level', exact: true })).toHaveValue(gain);
+  await openDisclosure(page.locator('#panel-edit .transition-details'));
   await expect(page.getByRole('slider', { name: 'Filler level', exact: true })).toHaveValue(String(gainToPosition(0.65)));
   expect(await song.getByLabel('Value', { exact: true }).evaluateAll(nodes => nodes.map(node => (node as HTMLInputElement).value))).toContain('1:05.5');
   for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
@@ -1800,5 +1844,34 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
       border: getComputedStyle(node.closest('.track-card')!).borderInlineStartWidth };
   });
   expect(contrast.ratio).toBeGreaterThanOrEqual(4.5); expect(contrast.tinted).toBe(true); expect(contrast.border).toBe('3px');
+  expect(errors).toEqual([]);
+});
+
+test('Library tab stacks collapsible sections, Settings has no uploads, and walk-in/out phases start collapsed with a volume slider', async ({ page }) => {
+  const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  await demo(page);
+  for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Playlists', exact: true })).toHaveCount(0);
+    const sections = page.locator('#panel-playlists > details.track-section');
+    await expect(sections.locator(':scope > summary').filter({ hasText: 'Playlists' })).toBeVisible();
+    await expect(sections.locator(':scope > summary').filter({ hasText: 'Fillers' })).toBeVisible();
+    await expect(page.locator('#panel-playlists').getByRole('tab', { name: 'Songs', exact: true })).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await expect(page.locator('#panel-settings').getByRole('button', { name: /^Upload (tracks|fillers)$/ })).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Routines', exact: true }).click();
+    const sequence = page.getByRole('region', { name: 'Class sequence', exact: true });
+    const walkIn = sequence.getByRole('checkbox', { name: 'Walk-in music', exact: true });
+    if (!await walkIn.isChecked()) await walkIn.check();
+    const phase = page.getByRole('region', { name: 'Walk-in music', exact: true });
+    expect(await phase.locator('details.phase-disclosure').evaluate(node => (node as HTMLDetailsElement).open)).toBe(false);
+    await openPhase(phase);
+    const volume = phase.getByRole('slider', { name: 'Volume', exact: true });
+    await setSlider(volume, 80);
+    await expect(volume).toHaveValue('80');
+    await phase.locator('details.phase-disclosure > summary').click();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  }
   expect(errors).toEqual([]);
 });

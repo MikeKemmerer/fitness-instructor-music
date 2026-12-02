@@ -1,4 +1,5 @@
-import type { LibraryDeleteResult, LibraryMetadata, LibraryUsagePage, ManagedAudioItem, ManagedAudioPage } from '../../../shared/cloud-contract';
+import { LIBRARY_ANALYSIS_KEYS, validateLibraryAnalysis,
+  type LibraryDeleteResult, type LibraryMetadata, type LibraryUsagePage, type ManagedAudioItem, type ManagedAudioPage } from '../../../shared/cloud-contract';
 import { strictRecord, text } from '../validation';
 import { admitted, AssetAdmission, type AdmissionState } from './admission';
 import type { Authenticated, CloudAuth } from './auth';
@@ -25,14 +26,20 @@ export function metadataRevision(header: string | null): number {
   return Number(header.slice(1, -1));
 }
 
-function editable(input: unknown): Pick<LibraryMetadata, 'title' | 'artist' | 'bpm'> {
-  const value = strictRecord(input, ['title', 'artist', ...(input && Object.hasOwn(input, 'bpm') ? ['bpm'] : [])]);
+type Editable = Pick<LibraryMetadata, 'title' | 'artist' | typeof LIBRARY_ANALYSIS_KEYS[number]>;
+
+// Replace semantics: an absent analysis key is cleared. Keys are copied only when present (never as undefined).
+function editable(input: unknown, duration?: number): Editable {
+  const present = LIBRARY_ANALYSIS_KEYS.filter(key => input && typeof input === 'object' && Object.hasOwn(input, key));
+  const value = strictRecord(input, ['title', 'artist', ...present]);
   const title = text(value.title, 300, true);
   const artist = text(value.artist, 300, true);
-  if (Object.hasOwn(value, 'bpm') && (typeof value.bpm !== 'number' || !Number.isFinite(value.bpm) || value.bpm < 40 || value.bpm > 220)) {
-    throw new ApiError(400, 'invalid_metadata');
-  }
-  return { title, artist, ...(Object.hasOwn(value, 'bpm') ? { bpm: value.bpm as number } : {}) };
+  const analysis: Record<string, unknown> = {};
+  for (const key of present) analysis[key] = value[key];
+  // JSON null/undefined values are wrong-typed, not "absent".
+  if (present.some(key => analysis[key] === undefined || analysis[key] === null)
+    || validateLibraryAnalysis(analysis, duration).length) throw new ApiError(400, 'invalid_metadata');
+  return { title, artist, ...analysis } as Editable;
 }
 
 function intake(input: unknown, kind: LibraryKind): { filename: string; duration: number } {
@@ -52,9 +59,10 @@ export async function storedMetadata(store: BlobStore, kind: LibraryKind, id: st
   if (!stored) return null;
   try {
     const value = stored.value;
-    strictRecord(value, ['revision', 'title', 'artist', ...['bpm', 'filename', 'duration'].filter(key => Object.hasOwn(value, key))]);
+    strictRecord(value, ['revision', 'title', 'artist', ...[...LIBRARY_ANALYSIS_KEYS, 'filename', 'duration'].filter(key => Object.hasOwn(value, key))]);
     if (!Number.isSafeInteger(value.revision) || value.revision < 1) throw new Error();
-    editable({ title: value.title, artist: value.artist, ...(value.bpm === undefined ? {} : { bpm: value.bpm }) });
+    editable({ title: value.title, artist: value.artist,
+      ...Object.fromEntries(LIBRARY_ANALYSIS_KEYS.filter(key => value[key] !== undefined).map(key => [key, value[key]])) });
     if (value.filename !== undefined) intake({ filename: value.filename, duration: value.duration }, kind);
     if (value.duration !== undefined && (typeof value.duration !== 'number' || !Number.isFinite(value.duration)
       || value.duration <= 0 || value.duration > (kind === 'song' ? 1200 : 360))) throw new Error();
@@ -174,6 +182,7 @@ export class LibraryManagement {
     if (encode(input).length > METADATA_BYTES) throw new ApiError(413, 'body_too_large');
     const change = initial ? intake(input, kind) : editable(input);
     const candidate = await this.item(kind, id);
+    if (!initial && validateLibraryAnalysis(change as Editable, candidate.metadata.duration).length) throw new ApiError(400, 'invalid_metadata');
     return admitted(this.store, async claims => {
       await claims.add(candidate.asset.id);
       const item = await this.item(kind, id);

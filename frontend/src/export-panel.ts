@@ -130,7 +130,7 @@ export function createExportPanel(readState: () => ExportPanelState, actions: Ex
     };
     const cancel = iconButton(t('cancel'), X, () => close(), true);
     const download = iconButton(t('exportDownload'), Download, () => { void run(); }, true);
-    const commands = element('div', 'action-row export-dialog-actions');
+    const commands = element('div', 'action-row dialog-actions export-dialog-actions');
     commands.append(cancel, download);
     const command = iconButton(label, format === 'xlsx' ? Sheet : FileText, () => {
       if (disposed || readState().busy) return;
@@ -235,7 +235,7 @@ export function createExportPanel(readState: () => ExportPanelState, actions: Ex
     };
     const cancel = iconButton(t('cancel'), X, () => close(), true);
     const apply = iconButton(t('cueImportApply'), Check, () => applyReview(), true);
-    const commands = element('div', 'action-row export-dialog-actions');
+    const commands = element('div', 'action-row dialog-actions export-dialog-actions');
     commands.append(cancel, apply);
     dialog.append(heading, feedback, body, commands);
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });

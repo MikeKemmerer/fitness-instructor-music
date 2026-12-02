@@ -27,6 +27,7 @@ import { createDraftProtection, createRecoveryPanel } from './draft-protection';
 import { createRoutineSave, sameSavedContent } from './routine-save';
 import { createAudioLibraryPicker } from './audio-library-picker';
 import { createPlexPicker } from './plex-picker';
+import { createAddTrackMenu } from './add-track-menu';
 import { chooseImportName } from './import-name';
 import { createPlaylistLinks } from './playlist-links';
 import { cacheCloudTrack, clearActiveRoutine, deleteRoutineAndWorkingCopy, deleteRoutineWorkingCopy, getActiveRoutineSelection, getRoutineWorkingCopy, listCachedClassSetups, listClassSetups, listCloudRoutines, listRoutinePublications, listRoutineWorkingCopies, reconcileRoutineWorkingCopy, saveRoutineWorkingCopy, setActiveRoutineSelection, type RoutineWorkingCopy } from './offline';
@@ -42,7 +43,8 @@ import { createFillerLibrary } from './filler-library';
 import { createMediaLibrary } from './media-library';
 import { errorMessage, formatNumber, formatTime, locale, t, trackCount, validationMessage, type MessageKey } from './i18n';
 import { accents, applyTheme, palette, readPreferences, savePreferences } from './theme';
-import { actionMenu, activateAppUpdate, checkForAppUpdate, createClassMode, createTransportOperation, cueAtSeconds, element, field, iconButton, makeRange, nextMoveCountdown, setButtonIcon, transientText, watchOfflineShell } from './ui';
+import { actionMenu, activateAppUpdate, checkForAppUpdate, createClassMode, createTransportOperation, cueAtSeconds, dialogActions, element, field, iconButton, makeRange, nextMoveCountdown, sectionDisclosure, setButtonIcon, transientText, watchOfflineShell } from './ui';
+import { analysisFromEstimates } from './library-analysis';
 import { hostedCloudSelectionKey, hostedInvalidationEvent } from './hosted-session';
 import { createScreenWakeLock } from './wake-lock';
 
@@ -95,7 +97,7 @@ let shareMode: 'create' | 'replace' = 'replace';
 let classPanel: ReturnType<typeof createClassPanel> | undefined;
 let playlistEditor: ReturnType<typeof createPlaylistEditor> | undefined;
 let composition: ReturnType<typeof createClassComposition> | undefined;
-let mediaLibrary: ReturnType<typeof createMediaLibrary> | undefined;
+let mediaLibrary: { element: HTMLElement; sync(): void; leave(): void; dispose(): void } | undefined;
 const classLibrary = createClassLibrary();
 const playlistLinks = createPlaylistLinks(hostedPilot, classLibrary, cloudLibrary);
 const selectionKey = () => JSON.stringify(cloudSelection ? [cloudSelection.id, cloudSelection.revision, cloudSelection.published, !!cloudSelection.cached, cloudEnvelope?.media] : null);
@@ -255,7 +257,7 @@ cloudPanel.setAttribute('aria-label', t('cloudRoutines'));
 const panels = { teach: element('section', 'teach-panel'), edit: element('section', 'edit-panel'), playlists: element('section', 'playlists-panel'), settings: element('section', 'settings-panel') };
 const tabButtons = new Map<string, HTMLButtonElement>();
 for (const [name, icon] of [['teach', Headphones], ['edit', Pencil], ['playlists', ListMusic], ['settings', Settings2]] as const) {
-  const button = iconButton(t(name), icon, () => selectTab(name), true);
+  const button = iconButton(t(name === 'playlists' ? 'library' : name), icon, () => selectTab(name), true);
   button.id = `tab-${name}`;
   button.setAttribute('role', 'tab');
   button.setAttribute('aria-controls', `panel-${name}`);
@@ -319,8 +321,8 @@ function selectTab(tab: typeof activeTab): void {
   if (activeTab !== tab) cancelCueDrag();
   if (tab !== 'teach') { cueEditing = false; cueTimeInvalid = false; }
   if (activeTab === 'edit' && tab !== 'edit') { fillerLibrary.leave(); stopEditorAudio(); }
-  if (activeTab === 'settings' && tab !== 'settings') { mediaLibrary?.leave(); fillerLibrary.leave(); audioPreview.stop(); }
-  if (activeTab === 'playlists' && tab !== 'playlists') playlistEditor?.leave();
+  if (activeTab === 'playlists' && tab !== 'playlists') { playlistEditor?.leave(); mediaLibrary?.leave(); fillerLibrary.leave(); audioPreview.stop(); }
+  if (activeTab === 'settings' && tab !== 'settings') audioPreview.stop();
   activeTab = tab;
   for (const [name, panel] of Object.entries(panels)) {
     panel.hidden = name !== tab;
@@ -331,7 +333,7 @@ function selectTab(tab: typeof activeTab): void {
   editorSession?.syncAvailability();
   if (tab === 'playlists') playlistEditor?.enter();
   fillerLibrary.sync();
-  if (previous !== tab && (tab === 'settings' || tab === 'edit')) void fillerLibrary.refresh();
+  if (previous !== tab && (tab === 'playlists' || tab === 'edit')) void fillerLibrary.refresh();
   if (previous !== tab && tab === 'edit' && hostedPilot && !cloudRoutines.length && getCloudContext().access === 'online') void runCloud(loadHousehold);
   syncPracticeControls();
   if (tab === 'teach' && routineOpen) requestPreparation();
@@ -1102,9 +1104,6 @@ const audioPicker = createAudioLibraryPicker({ library: cloudLibrary,
   identity: () => `${draft.id}:${draftGeneration}`, remaining: () => 100 - allRoutineTracks(draft).length,
   added: (tracks, media) => { draft.tracks.push(...tracks); Object.assign(draftMedia, media); dirty = true; draftGeneration++; refreshDraft(true); },
 });
-const addTrackMenu = actionMenu(t('addTrack'), Plus, true);
-const addTrackChevron = element('span', 'menu-chevron'); setButtonIcon(addTrackChevron, ChevronDown);
-addTrackMenu.trigger.append(addTrackChevron);
 const plexPicker = createPlexPicker({
   owner: () => hostedPilot ? getCloudContext().user?.id ?? '' : 'local',
   author: () => !hostedPilot || ['owner', 'editor'].includes(getCloudRole() ?? ''),
@@ -1145,7 +1144,7 @@ const plexPicker = createPlexPicker({
     notify([t('plexAdded', { count: tracks.length }), ...failures].join('\n'), failures.length > 0);
   },
 });
-addTrackMenu.commands.append(audioPicker.element, plexPicker.element, importButton());
+const addTrackMenu = createAddTrackMenu({ icon: Plus, audioLibrary: audioPicker.element, plex: plexPicker.element, device: importButton() });
 const plexPlaylistRoutine = () => {
   if (editorBusy || transportOperation.pending || appDisposed) return;
   const start = () => { startNewDraft(); if (routineOpen) plexPicker.openPlaylists(); };
@@ -1288,8 +1287,9 @@ async function confirmRoutineSwitch(): Promise<'save' | 'discard' | null> {
     const finish = (result: 'save' | 'discard' | null) => { dialog.close(); dialog.remove(); resolve(result); };
     const saveFirst = iconButton(t('saveChanges'), Save, () => finish('save'), true);
     saveFirst.disabled = !canEdit() || draft.locked || validationErrors.length > 0 || !!composition?.pending();
-    dialog.append(element('h2', '', t('saveBeforeSwitch', { name: draft.name })), saveFirst,
-      iconButton(t('discard'), Trash2, () => finish('discard'), true), iconButton(t('cancel'), X, () => finish(null), true));
+    const discardSwitch = iconButton(t('discard'), Trash2, () => finish('discard'), true); discardSwitch.classList.add('danger');
+    dialog.append(element('h2', '', t('saveBeforeSwitch', { name: draft.name })),
+      dialogActions(saveFirst, iconButton(t('cancel'), X, () => finish(null), true), discardSwitch));
     dialog.addEventListener('cancel', event => { event.preventDefault(); finish(null); });
     shell.append(dialog); dialog.showModal();
   });
@@ -1527,8 +1527,8 @@ const replaceAnother = iconButton(t('replaceAnother'), Copy, () => {
 }, true);
 const closeReplace = () => { if (!editorBusy) { replaceDialog.close(); moreMenu.trigger.focus({ preventScroll: true }); } };
 replaceDialog.addEventListener('cancel', event => { event.preventDefault(); closeReplace(); });
-replaceDialog.append(element('h2', '', t('replaceAnother')), replaceTarget, cloudReplace,
-  iconButton(t('cancel'), X, closeReplace, true));
+replaceDialog.append(element('h2', '', t('replaceAnother')), replaceTarget,
+  dialogActions(cloudReplace, iconButton(t('cancel'), X, closeReplace, true)));
 shell.append(replaceDialog); overflowActions.insertBefore(replaceAnother, cloudDelete);
 const libraryToolbar = element('div', 'library-toolbar');
 libraryToolbar.append(locationMenu, statusMenu, field(t('favoritesOnly'), favoritesOnly), cloudRefresh);
@@ -1567,7 +1567,8 @@ function nameRoutine(label: string, initial: string, action: (name: string) => P
     void action(value).then(dismiss).catch(reason => { error.show(errorMessage(reason)); apply.disabled = false; });
   }, true);
   dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
-  dialog.append(element('h2', '', label), field(t('routineName'), input), feedback, iconButton(t('cancel'), X, dismiss, true), apply);
+  dialog.append(element('h2', '', label), field(t('routineName'), input), feedback,
+    dialogActions(apply, iconButton(t('cancel'), X, dismiss, true)));
   shell.append(dialog); dialog.showModal(); input.focus(); input.select();
 }
 
@@ -1604,6 +1605,11 @@ async function openLegacyRoutine(selection: ClassSelection, confirmed = false): 
     refreshDraft(true); requestPreparation(); return;
   }
   const sequence: NonNullable<Routine['sequence']> = { crossfade: resolved.audio.crossfade ?? 2 };
+  // Phase volumes belong to the routine, not to the class setup, so a class copy keeps them.
+  for (const key of ['walkInGain', 'walkOutGain'] as const) {
+    const gain = resolved.routine.sequence?.[key];
+    if (gain !== undefined) sequence[key] = gain;
+  }
   for (const phase of ['before', 'after'] as const) if (resolved.audio[phase]) sequence[phase] = structuredClone(resolved.audio[phase]);
   for (const phase of ['walkIn', 'walkOut'] as const) {
     const playlist = resolved.audio[phase];
@@ -1647,8 +1653,9 @@ function closeRoutine(after?: () => void): void {
   dialog.addEventListener('cancel', event => { event.preventDefault(); if (!editorBusy) dismiss(); });
   const saveClose = iconButton(t(hostedPilot ? 'cloudSave' : 'save'), Save, () => { void finish(true); }, true);
   saveClose.disabled = !canEdit() || draft.locked || !!composition?.pending() || validationErrors.length > 0;
-  dialog.append(element('h2', '', t('closeRoutinePrompt', { name: draft.name })), feedback, saveClose,
-    iconButton(t('discard'), Trash2, () => { void finish(false); }, true), iconButton(t('cancel'), X, () => { if (!editorBusy) dismiss(); }, true));
+  const discardClose = iconButton(t('discard'), Trash2, () => { void finish(false); }, true); discardClose.classList.add('danger');
+  dialog.append(element('h2', '', t('closeRoutinePrompt', { name: draft.name })), feedback,
+    dialogActions(saveClose, iconButton(t('cancel'), X, () => { if (!editorBusy) dismiss(); }, true), discardClose));
   shell.append(dialog); dialog.showModal();
 }
 
@@ -1750,7 +1757,7 @@ disableDemosInput.addEventListener('change', () => {
 });
 disableDemosLabel.append(disableDemosInput, element('span', '', t('disableDemos')));
 demoSettings.append(element('h2', '', t('demoSettings')), disableDemosLabel);
-const fillerLibraryCurrent = () => !appDisposed && (activeTab === 'settings' || activeTab === 'edit') && !shell.classList.contains('class-mode');
+const fillerLibraryCurrent = () => !appDisposed && (activeTab === 'playlists' || activeTab === 'edit') && !shell.classList.contains('class-mode');
 const fillerLibrary = createFillerLibrary({ hosted: hostedPilot, cloud: cloudLibrary, preview: audioPreview,
   managed: hostedPilot,
   busy: () => editorBusy || retryingPending || transportOperation.pending,
@@ -1781,7 +1788,6 @@ playlistEditor = createPlaylistEditor({ hosted: hostedPilot, preview: audioPrevi
   known: () => [{ routine: draft, media: { ...cloudEnvelope?.media, ...draftMedia } }],
   returnToRoutine: () => { selectTab('edit'); tabButtons.get('edit')?.focus({ preventScroll: true }); }, message: notify,
 });
-panels.playlists.append(playlistEditor.element);
 composition = createClassComposition({
   hosted: hostedPilot, routine: () => draft, routineSaved: () => persistedRevision !== null && !dirty,
   source: () => cloudSelection ? 'household' : 'local', selection: () => selectedClass,
@@ -1883,7 +1889,7 @@ if (hostedPilot) {
   });
   storage.append(signOutNotice, signOut);
 }
-mediaLibrary = createMediaLibrary({ hosted: hostedPilot, cloud: cloudLibrary, preview: audioPreview,
+const libraryContext = (kind: 'song' | 'filler') => ({ kind, hosted: hostedPilot, cloud: cloudLibrary, preview: audioPreview,
   known: () => [
     { routine: draft, media: { ...cloudEnvelope?.media, ...draftMedia } },
     ...(playlistEditor?.currentMedia() ?? []),
@@ -1893,15 +1899,34 @@ mediaLibrary = createMediaLibrary({ hosted: hostedPilot, cloud: cloudLibrary, pr
     ...[preparedAudio?.walkIn, preparedAudio?.walkOut].flatMap(playlist => playlist ? [{ playlist, media: {} }] : []),
   ],
   busy: () => editorBusy || retryingPending || transportOperation.pending || !!composition?.working() || shell.classList.contains('class-mode'),
-  working: value => { editorBusy = value; syncAvailability(); if (!value) schedulePreparation(); },
-  visible: () => activeTab === 'settings' && !appDisposed && !shell.classList.contains('class-mode'),
+  working: (value: boolean) => { editorBusy = value; syncAvailability(); if (!value) schedulePreparation(); },
+  visible: () => activeTab === 'playlists' && !appDisposed && !shell.classList.contains('class-mode'),
   beforePreview: () => { stopEditorAudio(); if (['playing', 'filler'].includes(state?.status)) transportOperation.cancel(() => player.pause()); },
   changed: () => { void fillerLibrary.refresh(); },
-  catalog: items => fillerLibrary.catalog(items),
+  catalog: (items: Parameters<typeof fillerLibrary.catalog>[0]) => fillerLibrary.catalog(items),
+  // Saved analysis: one pass over the stored audio, never fails the upload.
+  scan: async (trackId: string, duration: number) => {
+    const [bpm, loudness] = await Promise.all([Promise.resolve().then(() => detectTrackBpm(trackId)).catch(() => undefined), Promise.resolve().then(() => analyzeTrackLoudness(trackId)).catch(() => undefined)]);
+    return analysisFromEstimates(bpm, loudness, duration);
+  },
 });
-if (hostedPilot) mediaLibrary.element.append(fillerLibrary.element);
-panels.settings.append(settingsHeading, appearance, demoSettings, mediaLibrary.element,
-  ...(hostedPilot ? [] : [fillerLibrary.element]), plexPicker.settings, storage);
+const songLibrary = createMediaLibrary(libraryContext('song'));
+const fillerSection = createMediaLibrary(libraryContext('filler'));
+mediaLibrary = {
+  element: songLibrary.element,
+  sync: () => { songLibrary.sync(); fillerSection.sync(); },
+  leave: () => { songLibrary.leave(); fillerSection.leave(); },
+  dispose: () => { songLibrary.dispose(); fillerSection.dispose(); },
+};
+// Library tab: Playlists, Songs and Fillers share one collapsible look.
+const playlistsSection = sectionDisclosure(t('playlists'), 'library-section', '');
+playlistsSection.element.open = true;
+playlistsSection.body.append(playlistEditor.element);
+const fillersDisclosure = sectionDisclosure(t('managedFillers'), 'library-section', '');
+fillersDisclosure.body.append(fillerLibrary.element);
+const fillersSection = hostedPilot ? fillerSection.element : fillersDisclosure.element;
+panels.playlists.append(playlistsSection.element, songLibrary.element, fillersSection);
+panels.settings.append(settingsHeading, appearance, demoSettings, plexPicker.settings, storage);
 
 function updatePreferences(persist = true): void {
   applyTheme(preferences);

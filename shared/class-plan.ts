@@ -54,7 +54,8 @@ export type ClassPhase = 'walk-in' | 'before' | 'routine' | 'after' | 'walk-out'
 
 export function routineClassAudio(routine: Routine): ClassAudio | undefined {
   if (!routine.sequence) return undefined;
-  const { walkIn, walkOut, ...settings } = routine.sequence;
+  // Phase volumes stay on the routine sequence; the player reads them there.
+  const { walkIn, walkOut, walkInGain: _walkInGain, walkOutGain: _walkOutGain, ...settings } = routine.sequence;
   const playlist = (value: NonNullable<typeof walkIn>): MusicPlaylist => ({ schemaVersion: 2, id: routine.id,
     name: value.name, revision: routine.revision, locked: routine.locked, published: routine.published,
     tracks: structuredClone(value.tracks) });

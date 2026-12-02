@@ -16,6 +16,12 @@ export interface AudioPreview {
   pause(): void;
   stop(): void;
   seek(seconds: number): void;
+  /** Live level change (linear 0..1.5) for the preview that is playing; no-op while idle. */
+  setLevel?(gain: number): void;
+  /** Live playback-tempo retarget (debounced, pitch-preserved); undefined restores the original tempo. */
+  setTargetBpm?(bpm: number | undefined): void;
+  /** Auditions one cue beep at a linear volume 0..1 without disturbing playback. */
+  playBeep?(volume: number): void;
   getState(): PreviewState;
   subscribe(listener: (state: PreviewState) => void): () => void;
   dispose(): void;

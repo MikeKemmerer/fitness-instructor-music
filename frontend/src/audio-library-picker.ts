@@ -7,6 +7,7 @@ import { cloudErrorMessage } from './cloud-ui';
 import { cloudHash, createCloudLibrary } from './cloud-library';
 import { cacheCloudTrack, getTrackBlob, getTrackFadeProfile, listCloudRoutines, listRoutines, listRoutineWorkingCopies, saveTrackFadeProfile } from './offline';
 import { readAudioTags } from './audio-tags';
+import { applyAnalysis, pickAnalysis, type LibraryAnalysis } from './library-analysis';
 import { formatNumber, formatTime, t } from './i18n';
 import { element, field, iconButton, transientText } from './ui';
 
@@ -57,7 +58,7 @@ export function createAudioLibraryPicker(context: {
     const search = element('input'); search.type = 'search';
     const feedback = element('p'); const error = transientText(feedback);
     const rows = element('div', 'audio-library-rows');
-    type Item = CloudAudioItem & { cacheTrackId?: string; filename?: string; artist?: string };
+    type Item = CloudAudioItem & { cacheTrackId?: string; filename?: string; artist?: string; analysis?: LibraryAnalysis };
     // Keyed by content so identical audio stored under several asset ids (re-uploads) appears once.
     const items = new Map<string, Item>();
     const selected = new Map<string, Item>();
@@ -72,6 +73,7 @@ export function createAudioLibraryPicker(context: {
       if (existing.duration === undefined && item.duration !== undefined) existing.duration = item.duration;
       if (existing.bpm === undefined && item.bpm !== undefined) existing.bpm = item.bpm;
       if (!existing.cacheTrackId && item.cacheTrackId) existing.cacheTrackId = item.cacheTrackId;
+      if (!existing.analysis && item.analysis) existing.analysis = item.analysis;
     };
     const label = (item: Item) => item.title || item.filename?.replace(/\.[^.]+$/, '') || t('untitledAudio');
     let cursor: string | undefined;
@@ -128,7 +130,8 @@ export function createAudioLibraryPicker(context: {
             const hash = await cloudHash(blob); current();
             if (hash !== asset.sha256) continue;
             merge({ asset: structuredClone(asset), title: track.title, duration: track.duration, ...(track.artist ? { artist: track.artist } : {}),
-              ...(track.bpm === undefined ? {} : { bpm: track.bpm }), cacheTrackId: track.id });
+              ...(track.bpm === undefined ? {} : { bpm: track.bpm }), cacheTrackId: track.id,
+              analysis: pickAnalysis({ bpm: track.bpm, firstBeat: track.firstBeat || undefined, gain: track.gain }) });
           }
         }
         cursor = undefined; return;
@@ -142,7 +145,7 @@ export function createAudioLibraryPicker(context: {
         ...(item.metadata.artist ? { artist: item.metadata.artist } : {}),
         ...(item.metadata.filename === undefined ? {} : { filename: item.metadata.filename }),
         ...(item.metadata.duration === undefined ? {} : { duration: item.metadata.duration }),
-        ...(item.metadata.bpm === undefined ? {} : { bpm: item.metadata.bpm }) });
+        ...(item.metadata.bpm === undefined ? {} : { bpm: item.metadata.bpm }), analysis: pickAnalysis(item.metadata) });
       cursor = page.cursor;
     };
     // Keep fetching the remaining pages in the background so the whole library becomes searchable
@@ -167,6 +170,8 @@ export function createAudioLibraryPicker(context: {
       const track: Track = { id: item.cacheTrackId ?? crypto.randomUUID(), title: label(item),
         duration: item.duration ?? 0, firstBeat: 0, bodyArea: '', cues: [] };
       if (item.bpm !== undefined) track.bpm = item.bpm;
+      // Snapshot of the saved analysis; the library item changing later never alters this track.
+      applyAnalysis(track, item.analysis);
       if (item.artist) track.artist = item.artist;
       const check = () => { assert(); if (signal.aborted) throw new Error('cloud_cancelled'); };
       check();

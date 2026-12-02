@@ -15,9 +15,10 @@ import type { SavedPlaylist } from './playlist-links';
 import * as offline from './offline';
 import { createDraftProtection } from './draft-protection';
 import { createAudioLibraryPicker } from './audio-library-picker';
+import { createAddTrackMenu } from './add-track-menu';
 import { createTrackReorder } from './track-reorder';
 import { formatTime, t } from './i18n';
-import { actionMenu, element, field, gainSlider, iconButton, selectInput, setButtonIcon, transientText } from './ui';
+import { actionMenu, dialogActions, element, field, gainSlider, iconButton, selectInput, setButtonIcon, transientText } from './ui';
 import { plexImportIcon } from './plex-icon';
 import type { PlaylistReference } from './class-composition';
 
@@ -140,13 +141,11 @@ export function createPlaylistEditor(context: PlaylistContext) {
   const toolbar = element('div', 'action-row editor-actions');
   const status = element('span', 'playlist-save-status'); status.setAttribute('role', 'status');
   const more = actionMenu(t('moreActions'), Ellipsis);
-  const add = actionMenu(t('addTrack'), ListPlus);
   const name = element('input'); name.type = 'text'; name.maxLength = 160;
   name.addEventListener('input', () => { if (editable() && playlist) { playlist.name = name.value; changed(true); } });
   const nameField = field(t('playlistName'), name);
   const tracksHeading = element('div', 'section-heading');
   const total = element('p', 'muted playlist-total');
-  tracksHeading.append(element('h2', '', t('playlist')), add.element);
   const rows = element('div', 'playlist-entry-list');
   rows.setAttribute('role', 'list'); rows.setAttribute('aria-label', t('playlist'));
   const announcement = element('p', 'visually-hidden'); announcement.setAttribute('aria-live', 'polite');
@@ -154,18 +153,42 @@ export function createPlaylistEditor(context: PlaylistContext) {
   file.accept = 'audio/*,.opus,.mp3,.m4a,.aac,.wav,.ogg,.flac,.webm'; file.setAttribute('aria-label', t('import'));
   file.setAttribute('aria-hidden', 'true');
   const importAudio = iconButton(t('import'), Plus, () => { if (editable()) file.click(); }, true);
+  const restoreAddFocus = () => { if (!disposed && context.visible() && playlist) add.trigger.focus({ preventScroll: true }); };
   const picker = createAudioLibraryPicker({ library: media, hosted: context.hosted,
     available: editable, identity: () => `${playlist?.id}:${generation}`, remaining: () => 100 - (playlist?.tracks.length ?? 0),
     known: () => [...context.known(), ...knownPlaylists.map(value => ({ routine: { ...newRoutine(), tracks: value.playlist.tracks }, media: value.media })),
       { routine: { ...newRoutine(), tracks: playlist?.tracks ?? [] }, media: assets }],
-    restoreFocus: () => { if (!disposed && context.visible() && playlist) add.trigger.focus({ preventScroll: true }); },
+    restoreFocus: restoreAddFocus,
     added: (tracks, addedAssets) => {
       if (!editable() || !playlist || playlist.tracks.length + tracks.length > 100) return;
       for (const track of tracks) { track.cues = []; delete track.after; }
       playlist.tracks.push(...tracks); Object.assign(assets, addedAssets); changed(); renderRows();
     },
   });
-  add.commands.append(picker.element, importAudio);
+  // Single songs from Plex, the same picker the Routine editor offers (whole-playlist import stays in the toolbar).
+  const trackPlex = createPlexPicker({
+    owner: () => context.hosted ? getCloudContext().user?.id ?? '' : 'local', author,
+    available: editable,
+    identity: () => `${playlist?.id}:${generation}`,
+    remaining: () => 100 - (playlist?.tracks.length ?? 0),
+    store: offline.storeTrack,
+    beforePreview: stopPreview,
+    keepFadeProfile: async (id, profile) => {
+      const blob = await offline.getTrackBlob(id);
+      if (blob) await offline.saveTrackFadeProfile(id, blob, profile);
+    },
+    importError: cloudErrorMessage,
+    restoreFocus: restoreAddFocus,
+    added: (tracks, failures) => {
+      if (editable() && playlist && tracks.length && playlist.tracks.length + tracks.length <= 100) {
+        for (const track of tracks) { track.cues = []; delete track.after; }
+        playlist.tracks.push(...tracks); changed(); renderRows();
+      }
+      context.message([t('plexAdded', { count: tracks.length }), ...failures].join('\n'), failures.length > 0);
+    },
+  });
+  const add = createAddTrackMenu({ icon: ListPlus, audioLibrary: picker.element, plex: trackPlex.element, device: importAudio });
+  tracksHeading.append(element('h2', '', t('playlist')), add.element);
   const protection = createDraftProtection({ editable, apply: (value, attachments) => {
     if (!('tracks' in value) || 'filler' in value) return;
     stopPreview(); playlist = value; assets = attachments.media; dirty = true; generation++;
@@ -533,8 +556,10 @@ export function createPlaylistEditor(context: PlaylistContext) {
       catch (error) { errors.show(error instanceof Error && error.message === 'playlist_unavailable' ? t('playlistUnavailable') : cloudErrorMessage(error)); }
     }).then(() => { if (!dialog && context.visible()) (currentToggle ?? newButton).focus({ preventScroll: true }); }); };
     const saveChoice = iconButton(t('saveChanges'), Save, () => finish(true), true); saveChoice.disabled = !editable() || !!validateMusicPlaylist(playlist!).length;
-    modal.append(element('h2', '', prompt), feedback, saveChoice,
-      iconButton(t('discard'), Trash2, () => finish(false), true), iconButton(t('cancel'), X, () => { if (available()) dismiss(); }, true));
+    saveChoice.classList.add('primary');
+    const discardChoice = iconButton(t('discard'), Trash2, () => finish(false), true); discardChoice.classList.add('danger');
+    modal.append(element('h2', '', prompt), feedback,
+      dialogActions(saveChoice, iconButton(t('cancel'), X, () => { if (available()) dismiss(); }, true), discardChoice));
     modal.addEventListener('cancel', event => { event.preventDefault(); if (available()) dismiss(); }); root.append(modal); modal.showModal();
   }
   async function independent(value: MusicPlaylist, known: CloudMusicPlaylist['media'], assert: () => void) {
@@ -557,13 +582,13 @@ export function createPlaylistEditor(context: PlaylistContext) {
     const dismiss = () => { errors.dispose(); modal.close(); modal.remove(); dialog = null; dialogDispose = null; if (!disposed) more.trigger.focus({ preventScroll: true }); };
     dialogDispose = dismiss;
     modal.append(element('h2', '', t('duplicatePlaylist')), field(t('playlistName'), input), feedback,
-      iconButton(t('duplicatePlaylist'), Copy, () => { if (!available() || !input.value.trim()) return; void run(async (_transfer, assert) => {
+      dialogActions(iconButton(t('duplicatePlaylist'), Copy, () => { if (!available() || !input.value.trim()) return; void run(async (_transfer, assert) => {
         try {
           const result = await independent(playlist!, assets, assert); result.playlist.name = input.value.trim();
           stopPreview(); playlist = result.playlist; assets = result.media; envelope = null; copy = null; persisted = false; dirty = true;
           observe(); render(); dismiss(); name.focus();
         } catch (error) { errors.show(cloudErrorMessage(error)); }
-      }); }, true), iconButton(t('cancel'), X, () => { if (available()) dismiss(); }, true));
+      }); }, true), iconButton(t('cancel'), X, () => { if (available()) dismiss(); }, true)));
     modal.addEventListener('cancel', event => { event.preventDefault(); if (available()) dismiss(); }); root.append(modal); modal.showModal(); input.focus();
   }
   async function command(action: 'lock' | 'unlock' | 'publish') {
@@ -735,7 +760,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     if (lock.title !== lockLabel) { lock.title = lockLabel; lock.setAttribute('aria-label', lockLabel); setButtonIcon(lock, playlist?.locked ? UnlockKeyhole : LockKeyhole); const label = lock.querySelector('span'); if (label) label.textContent = lockLabel; }
     publish.title = t(source === 'household' ? 'cloudPublish' : 'localPublish'); publish.setAttribute('aria-label', publish.title);
     const publishLabel = publish.querySelector('span'); if (publishLabel) publishLabel.textContent = publish.title;
-    picker.sync(); protection.sync(); reorder?.sync(); for (const update of rowSync) update();
+    picker.sync(); trackPlex.sync(); protection.sync(); reorder?.sync(); for (const update of rowSync) update();
     recovery.hidden = !author(); const allowed = available() && author();
     if (allowed && !recoveryAllowed && recovery.open) void refreshRecovery(); recoveryAllowed = allowed;
     for (const toggle of toggles) toggle.disabled = !available();
@@ -779,7 +804,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     currentMedia: (): CloudMusicPlaylist[] => playlist && !disposed ? [currentEnvelope()] : [],
     hasUnsaved: () => dirty, working: () => busy || importing,
     enter(fromRoutine = false) { returnVisible = fromRoutine || returnVisible; sync(); if (!initialized && available()) void initialize(); },
-    leave() { controller?.abort(); stopPreview(); reorder?.cancel(); picker.leave(); plex.leave(); add.close(); more.close(); },
+    leave() { controller?.abort(); stopPreview(); reorder?.cancel(); picker.leave(); plex.leave(); trackPlex.leave(); add.close(); more.close(); },
     initialize,
     /** Shows this saved playlist expanded for editing (used by the Routines walk-in/out edit link). */
     async openPlaylist(reference: PlaylistReference) {
@@ -804,7 +829,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     },
     dispose() {
       disposed = true; generation++; catalogGeneration++; recoveryGeneration++; controller?.abort(); stopPreview(); reorder?.cancel();
-      unsubscribePreview(); picker.dispose(); plex.dispose(); protection.dispose(); more.dispose(); add.dispose();
+      unsubscribePreview(); picker.dispose(); plex.dispose(); trackPlex.dispose(); protection.dispose(); more.dispose(); add.dispose();
       dialogDispose?.();
     },
   };

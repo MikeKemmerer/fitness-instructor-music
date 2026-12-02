@@ -955,6 +955,32 @@ describe('local Web Audio player', () => {
     expect(state.phase).toBe('walk-in');
   });
 
+  it('applies walk-in/walk-out phase gain on top of track gain, never to class songs', async () => {
+    const value = routine();
+    value.tracks = value.tracks.slice(0, 1).map(item => ({ ...item, gain: 0.8 }));
+    storage.durations.push(11, 9);
+    const owned = (id: string) => ({ ...value.tracks[0], id, duration: storage.durations[Number(id)]!, bpm: undefined, cues: [], gain: 0.8 });
+    value.sequence = { crossfade: 0, walkIn: { name: 'Arrival', tracks: [owned('3')] },
+      walkOut: { name: 'Departure', tracks: [owned('4')] }, walkInGain: 0.5, walkOutGain: 1.25 };
+    await player.load(value);
+    await player.play();
+    const levelOf = (duration: number) => {
+      const voice = MockContext.latest.sources.find(item => item.buffer?.duration === duration)!;
+      const level = ((voice.connect.mock.calls[0][0]) as MockGain).connect.mock.calls[0][0] as MockGain;
+      return level.gain.setValueAtTime.mock.calls[0][0] as number;
+    };
+    expect(state.phase).toBe('walk-in');
+    expect(levelOf(11)).toBeCloseTo(0.4, 6);
+    await player.advance();
+    await vi.waitFor(() => expect(MockContext.latest.sources.some(item => item.buffer?.duration === 12)).toBe(true));
+    expect(levelOf(12)).toBeCloseTo(0.8, 6);
+    await advance(MockContext.latest.currentTime + 3);
+    await player.next();
+    await vi.waitFor(() => expect(MockContext.latest.sources.some(item => item.buffer?.duration === 9)).toBe(true));
+    expect(state.phase).toBe('walk-out');
+    expect(levelOf(9)).toBeCloseTo(1, 6);
+  });
+
   const prefetchClass = () => {
     storage.durations = [12, 10, 14, 11, 9];
     const value = routine();
