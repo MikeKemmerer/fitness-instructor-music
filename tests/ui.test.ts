@@ -939,14 +939,16 @@ describe('uploaded audio manager', () => {
     expect(menu.querySelector('.command-menu-items')!.children).toHaveLength(kind === 'song' ? 2 : 3);
     const track: Track = { id: 'plex-track', title: 'Plex title', artist: 'Plex artist', duration: 20, firstBeat: 0, bodyArea: '', cues: [] };
     const recording: FillerRecording = { id: 'plex-filler', name: track.title, duration: 20, asset: setup.item.asset };
-    mocks.storeTrack.mockResolvedValue(track); mocks.getTrackBlob.mockResolvedValue(setup.blob);
+    const cached = new Blob([setup.blob], { type: 'audio/mp4' });
+    mocks.storeTrack.mockResolvedValue(track); mocks.getTrackBlob.mockResolvedValue(cached);
     mocks.addFillerRecording.mockResolvedValue(recording); mocks.getFillerRecordingBlob.mockResolvedValue(setup.blob);
     setup.cloud.addFiller.mockResolvedValue(recording);
     const plex = mocks.plexContexts.at(-1)!;
     const signal = new AbortController().signal;
-    const added = await plex.store(new File([setup.blob], 'from-plex.wav', { type: 'audio/wav' }), signal);
+    const added = await plex.store(new File([setup.blob], 'from-plex.opus', { type: 'audio/opus' }), signal);
     await plex.added([added], [], undefined, signal); await setup.idle();
     expect(mocks.storeTrack).toHaveBeenCalledOnce();
+    if (kind === 'filler') expect(mocks.addFillerRecording.mock.calls[0]![0]).toMatchObject({ name: 'cached.m4a', type: 'audio/mp4' });
     expect(scan).toHaveBeenCalledWith(track.id, 20);
     expect(setup.cloud.putLibraryMetadata.mock.lastCall![3]).toEqual({ title: track.title, artist: track.artist, bpm: 124, gain: 0.8 });
     expect(setup.root.querySelector('.media-status')!.textContent).toBe(t('audioBatchDone'));

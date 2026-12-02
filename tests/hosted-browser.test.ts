@@ -911,7 +911,8 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await browserExpect(panel.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
     const pending = (await playlistWorkingCopies(page))[0]!; expect(pending.cloudBaseRevision).toBeNull(); expect(pending.pendingCloud).toBe(true);
     await panel.getByRole('button', { name: 'Close playlist', exact: true }).click();
-    await browserExpect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
+    await browserExpect(panel.locator('.playlist-editor')).toBeHidden();
+    await browserExpect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeEnabled();
     await page.reload(); await page.getByRole('tab', { name: 'Library', exact: true }).click();
     await panel.getByRole('button', { name: 'Open Saved lobby', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Unsaved lobby changes');

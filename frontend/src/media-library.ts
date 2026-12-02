@@ -16,6 +16,10 @@ import { dialogActions, element, field, iconButton, sectionDisclosure } from './
 
 export type KnownAudioEnvelope = CloudRoutine | CloudMusicPlaylist;
 export type LocalAudioUsage = Pick<LibraryUsagePage, 'references' | 'complete'>;
+const audioExtensions: Record<string, string> = {
+  'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg',
+  'audio/flac': 'flac', 'audio/aac': 'aac', 'audio/webm': 'webm',
+};
 
 export async function checkLocalAudioUsage(item: ManagedAudioItem, known: KnownAudioEnvelope[], assert: () => void): Promise<LocalAudioUsage> {
   const stored = await offline.inspectLocalAudioReferences(item.asset, item.kind === 'filler' ? item.id : undefined);
@@ -462,7 +466,9 @@ export function createMediaLibrary(context: MediaLibraryContext) {
               if (!file && entry.track) {
                 validateLibraryIntakeDuration('filler', entry.track.duration);
                 const blob = await offline.getTrackBlob(entry.track.id); assert(); if (!blob) throw new Error('missing_audio');
-                file = new File([blob], filename, { type: blob.type });
+                const extension = audioExtensions[blob.type];
+                if (!extension) throw new Error('unsupported_audio');
+                file = new File([blob], `cached.${extension}`, { type: blob.type });
               }
               if (!file) throw new Error('missing_audio');
               entry.recording = await offline.addFillerRecording(file, (entry.track?.title ?? filename.replace(/\.[^.]+$/, '')).slice(0, 160), transfer.signal);
@@ -589,10 +595,15 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     identity: () => owner, available: sourceAvailable, remaining: () => 100,
     beforePreview: context.beforePreview,
     restoreFocus: () => sourceMenu.trigger.focus({ preventScroll: true }),
-    added: tracks => {
+    added: (tracks, media) => {
       if (!sourceAvailable()) return;
       importFailures = [];
-      batch = tracks.map(track => ({ track, filename: `${track.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 150) || 'Library audio'}.m4a`, kind, phase: 'asset' }));
+      batch = tracks.map(track => {
+        const asset = media[track.id];
+        const extension = asset && audioExtensions[asset.contentType];
+        if (!extension) throw new Error('unsupported_audio');
+        return { track, filename: `${track.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 150) || 'Library audio'}.${extension}`, kind, phase: 'asset' };
+      });
       if (batch.length) void uploadBatch();
     },
   }) : null;

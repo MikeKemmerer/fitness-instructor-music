@@ -965,7 +965,8 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   await panel.getByRole('button', { name: 'Close playlist', exact: true }).click();
   decision = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Discard changes', exact: true }) });
   await decision.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
+  await expect(panel.locator('.playlist-editor')).toBeHidden();
+  await expect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeEnabled();
   await panel.getByRole('button', { name: 'Open Arrival revised', exact: true }).click();
   await expect(panel.getByLabel('Playlist name', { exact: true })).toHaveValue('Arrival revised');
   await expect(panel.getByRole('slider', { name: 'Track level', exact: true }).first()).toHaveValue(String(gainToPosition(0.75)));
@@ -1104,7 +1105,8 @@ test('inline phase checkboxes configure the class in chronological order and per
     await library.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.notice [role=status]')).toHaveText('Playlist saved on this device.');
     await library.getByRole('button', { name: 'Close playlist', exact: true }).click();
-    await expect(library.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
+    await expect(library.locator('.playlist-editor')).toBeHidden();
+    await expect(library.getByRole('button', { name: 'New music playlist', exact: true })).toBeEnabled();
   }
   await library.getByRole('button', { name: 'Return to routine', exact: true }).click();
   await arrival.getByRole('button', { name: 'Refresh playlists', exact: true }).click();
