@@ -1,8 +1,9 @@
 # Fitness Music Player: Current Workflows
 
-Version 0.3.0. Library and compact routine changes are implemented in this source
-checkout, awaiting remote verification, with remaining limits documented below.
-This is not a claim that the new build is deployed. Use the Azure app and check its
+Version 0.3.1. Adds import timing/analysis fixes, recoverable routine deletion and
+reusable song cues on top of the 0.3.0 Library and compact routine changes, with
+remaining limits documented below.
+This is not a claim that a given build is deployed. Use the Azure app and check its
 footer build timestamp for the installed release. Do not start a local preview or
 browser suite on this resource-limited workstation.
 Existing media and account data are not migrated by these instructions.

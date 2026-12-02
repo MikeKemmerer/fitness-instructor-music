@@ -4,7 +4,13 @@ Private household fitness-class PWA. Public code, private music.
 
 ## Workflow Review
 
-Version 0.3.0 moves playlists and uploaded audio into **Library**, with collapsible
+Version 0.3.1 fixes AAC/M4A playlist imports that failed with
+`audio_duration_mismatch`, analyzes BPM and loudness for every imported song,
+makes routine deletion recoverable from **Deleted routines**, shows one row per
+Cloud-backed routine, and lets a newly added song reuse cues saved with the same
+audio in a previous routine (default: no cues).
+
+Version 0.3.0 moved playlists and uploaded audio into **Library**, with collapsible
 Playlists, Songs and Fillers sections. Uploaded songs retain BPM and loudness
 analysis for future selections. Routine tracks use compact tempo, level,
 filler/fade and beep controls; walk-in/out sections start collapsed and each has
