@@ -10,6 +10,7 @@ import { CloudDocuments } from './documents';
 import { CloudFillers } from './fillers';
 import { CloudMedia } from './media';
 import type { BlobStore } from './store';
+import { routineCuePage } from './routine-cues';
 
 export { revisionHeader } from './documents';
 
@@ -57,18 +58,26 @@ export class CloudRoutines extends CloudDocuments<CloudRoutine, Routine> {
     return boundedContent({ routine, media: await resolveMedia(value.media, tracks, this.media, claims) });
   }
 
-  async list(headers: Headers, published: boolean): Promise<{ routines: CloudRoutineSummary[] }> {
+  async list(headers: Headers, published: boolean, deleted = false): Promise<{ routines: CloudRoutineSummary[] }> {
+    if (deleted && published) throw new ApiError(400, 'invalid_query');
     await this.auth.authenticate(headers, false, !published);
     const routines: CloudRoutineSummary[] = [];
     for (const id of await this.discover()) {
       let stored;
-      try { stored = await this.head(id); }
+      try { stored = await this.storedHead(id); }
       catch (error) { if (error instanceof ApiError && error.status === 404) continue; throw error; }
+      if (stored.value.deleted !== deleted) continue;
       const pointer = published ? stored.value.published : stored.value.draft;
       if (pointer) routines.push({ id, name: pointer.name, revision: pointer.revision, locked: pointer.locked, published,
         ...(pointer.savedAt !== undefined ? { savedAt: pointer.savedAt } : {}) });
     }
+
     return { routines };
+  }
+
+  async cueSets(headers: Headers, input: unknown) {
+    await this.auth.authenticate(headers, false, true);
+    return routineCuePage(input, () => this.discover(), async id => this.snapshot((await this.storedHead(id)).value.draft));
   }
 
   copy(body: CloudRoutine): CloudRoutine {

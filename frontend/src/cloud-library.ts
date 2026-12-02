@@ -1,10 +1,12 @@
 import type { CloudAsset, CloudRoutine, CloudRoutineSummary, FillerAnalysis, LibraryMetadata, ManagedAudioItem, ManagedAudioPage, LibraryUsagePage, LibraryDeleteResult } from '../../shared/cloud-contract';
 import { LIBRARY_ANALYSIS_KEYS, validateLibraryAnalysis } from '../../shared/cloud-contract';
+import { validSongCueSet, type SongCuePage } from '../../shared/song-cues';
 
 type LibraryAnalysisKey = typeof LIBRARY_ANALYSIS_KEYS[number];
 import { allRoutineFillers, allRoutineTracks, validFillerRecording, validateRoutine, type Filler, type FillerRecording, type Routine, type Track } from '../../shared/routine';
 import { cloudClient, CLOUD_CHUNK_BYTES, CloudRequestError, CloudTrackError, type CloudClient } from './cloud-client';
-import { cacheCloudRoutine, cacheCloudTrack, cacheFillerRecording, getFillerRecordingBlob, getTrackBlob, getTrackFilename } from './offline';
+import { cacheCloudRoutine, cacheCloudTrack, cacheFillerRecording, getFillerRecordingBlob, getTrackBlob, getTrackFilename, getTrackInfo } from './offline';
+import { pickAnalysis, type LibraryAnalysis } from './library-analysis';
 
 export const MAX_CLOUD_MEDIA_BYTES = 128 * 1024 * 1024;
 const CLOUD_DOWNLOAD_CONCURRENCY = 2;
@@ -281,9 +283,10 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
     if (client.getRole() === 'player' && !published) throw new CloudRequestError('forbidden', 403);
     return published ? '?published=true' : '';
   };
-  const list = async (published: boolean, transfer: CloudTransfer = {}): Promise<CloudRoutineSummary[]> => {
+  const list = async (published: boolean, transfer: CloudTransfer = {}, deleted = false): Promise<CloudRoutineSummary[]> => {
     const assert = operation(transfer);
-    const value = await client.request<{ routines: CloudRoutineSummary[] }>(`/api/routines${readPublished(published)}`, { signal: transfer.signal });
+    if (deleted && (published || client.getRole() === 'player')) throw new CloudRequestError('forbidden', 403);
+    const value = await client.request<{ routines: CloudRoutineSummary[] }>(`/api/routines${deleted ? '?deleted=true' : readPublished(published)}`, { signal: transfer.signal });
     assert();
     if (!Array.isArray(value.routines) || value.routines.length > 512 || value.routines.some(item =>
       !safeId(item.id) || typeof item.name !== 'string' || item.name.length > 160
@@ -772,6 +775,9 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
         await recordIntake('song', asset.id, track.id, track.title, asset.contentType, track.duration, transfer, assert);
       }
       rememberContent(asset);
+      const info = await getTrackInfo(track.id).catch(() => undefined); assert();
+      if (info?.analysis && Object.keys(info.analysis).length) await saveSongAnalysis(asset.id, info.analysis, track, transfer);
+      assert();
       if (replacedBytes) {
         track.id = crypto.randomUUID();
         await cacheTrack(track.id, blob, asset.sha256); assert();
@@ -819,6 +825,27 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
     assert();
     return save({ ...source, id: head.routine.id, revision: head.routine.revision,
       locked: head.routine.locked, published: head.routine.published }, head, 'save', transfer);
+  };
+  const restore = async (id: string, revision: number, transfer: CloudTransfer = {}): Promise<CloudRoutine> => {
+    const assert = operation(transfer, true);
+    if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('cloud_invalid_response');
+    const result = parseCloudRoutine(await client.request(`${route(id)}/restore`, {
+      method: 'POST', signal: transfer.signal, headers: { 'If-Match': `"${revision}"` },
+    }));
+    assert();
+    if (result.routine.id !== id || result.routine.revision !== revision + 1 || result.routine.published) throw new Error('cloud_invalid_response');
+    return result;
+  };
+  const songCues = async (hashes: string[], transfer: CloudTransfer = {}, cursor?: string): Promise<SongCuePage> => {
+    const assert = operation(transfer, true);
+    const page = await client.request<SongCuePage>('/api/routines/cue-sets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hashes, ...(cursor ? { cursor } : {}) }), signal: transfer.signal,
+    });
+    assert();
+    if (!Array.isArray(page.sets) || page.sets.length > 800 || page.sets.some(set => !validSongCueSet(set) || !hashes.includes(set.sha256))
+      || (page.cursor !== undefined && !safeId(page.cursor))) throw new Error('cloud_invalid_response');
+    return structuredClone(page);
   };
   const command = async (envelope: CloudRoutine, action: 'lock' | 'unlock' | 'publish' | 'delete' | 'duplicate', published = false,
     transfer: CloudTransfer = {}): Promise<CloudRoutine> => {
@@ -929,6 +956,18 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
     if (metadata.revision !== revision + 1 || metadata.filename !== filename || metadata.duration !== duration) throw new Error('cloud_invalid_response');
     return metadata;
   };
+  const saveSongAnalysis = async (id: string, analysis: LibraryAnalysis, track: Pick<Track, 'title' | 'artist'>,
+    transfer: CloudTransfer = {}): Promise<void> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const metadata = await libraryMetadata('song', id, transfer);
+      const value = { title: metadata.title || track.title, artist: metadata.artist || track.artist || '',
+        ...pickAnalysis(analysis), ...pickAnalysis(metadata) };
+      if (value.title === metadata.title && value.artist === metadata.artist
+        && LIBRARY_ANALYSIS_KEYS.every(key => value[key] === metadata[key])) return;
+      try { await putLibraryMetadata('song', id, metadata.revision, value, transfer); return; }
+      catch (error) { if (attempt || !(error instanceof CloudRequestError && error.status === 412)) throw error; }
+    }
+  };
   // Best effort: a freshly uploaded asset gets its filename and duration so the library never shows them as unknown.
   async function recordIntake(kind: ManagedAudioItem['kind'], id: string, localKey: string, name: string, contentType: string,
     duration: number, transfer: CloudTransfer, assert: () => void): Promise<void> {
@@ -960,6 +999,6 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
     if (result.status === 202 && 'pending' in result.body && result.body.pending === true) return result.body;
     throw new Error('cloud_invalid_response');
   };
-  return { list, open, readHead, download, downloadTracks, stage, commit, save, replace, command, uploadAsset, audioPage, fillerAnalysis, listFillers, addFiller, removeFiller, ensureFiller, prepareFiller,
-    managedPage, libraryMetadata, putLibraryMetadata, recordLibraryIntake, libraryUsage, deleteLibraryItem };
+  return { list, open, readHead, download, downloadTracks, stage, commit, save, replace, command, restore, songCues, uploadAsset, audioPage, fillerAnalysis, listFillers, addFiller, removeFiller, ensureFiller, prepareFiller,
+    managedPage, libraryMetadata, putLibraryMetadata, saveSongAnalysis, recordLibraryIntake, libraryUsage, deleteLibraryItem };
 }

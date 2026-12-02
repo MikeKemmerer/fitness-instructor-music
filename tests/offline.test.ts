@@ -154,6 +154,7 @@ import {
   getActivePlaylistSelection, setActivePlaylistSelection, clearActivePlaylistSelection,
   listMusicPlaylistPublications, listCachedMusicPlaylists, type PlaylistWorkingCopy,
   inspectLocalAudioReferences, listPlaylistCatalog,
+  listDeletedRoutines, restoreRoutine, hideCloudRoutine,
 } from '../frontend/src/offline';
 
 beforeEach(() => {
@@ -1816,7 +1817,8 @@ describe('unified working-copy review repairs', () => {
     await expect(recordRoutineSyncAttempt(id, 1, first.envelope, null)).rejects.toThrow('routine_conflict');
     await expect(acknowledgeRoutineWorkingCopy(id, 1, first.envelope)).rejects.toThrow('routine_conflict');
     expect(await reconcileRoutineWorkingCopy(first.envelope)).toBeNull();
-    expect(await getRoutineWorkingCopy(id)).toEqual(before);
+    expect(await getRoutineWorkingCopy(id)).toBeNull();
+    expect(stores.routineWorkingCopies.get(id)).toEqual(before);
     expect(stores.cloudRoutines.size + stores.cloudRoutineEnvelopes.size).toBe(0);
     await deleteRoutineWorkingCopy(id, 1);
     expect(await getRoutineWorkingCopy(id)).toBeNull();
@@ -1869,7 +1871,7 @@ describe('unified working-copy review repairs', () => {
     await reopened.deleteRoutine(saved.id, draft.revision);
     expect(await reopened.listRoutinePublications()).toEqual([]);
     expect(await reopened.getRoutine(saved.id, published.revision, true)).toEqual(published);
-    expect(await reopened.listCloudRoutines()).toHaveLength(3);
+    expect(await reopened.listCloudRoutines()).toEqual([other]);
   });
 
   it.each(['cloudRoutines', 'cloudRoutineHistory', 'routineHistory'] as const)('rejects invalid persisted %s chooser data', async store => {
@@ -1936,6 +1938,33 @@ describe('cached cloud routine chooser', () => {
 });
 
 describe('final review exact local selection', () => {
+  it('restores a previously tombstoned local routine with CAS and a fresh revision', async () => {
+    const saved = await saveRoutine(newRoutine(), null);
+    await deleteRoutine(saved.id, saved.revision);
+    expect(await listRoutines()).toEqual([]);
+    expect(await listDeletedRoutines()).toMatchObject([{ routine: { id: saved.id }, revision: saved.revision + 1, cloud: false }]);
+    await expect(restoreRoutine(saved.id, saved.revision)).rejects.toThrow('routine_conflict');
+    await restoreRoutine(saved.id, saved.revision + 1);
+    expect(await getRoutine(saved.id)).toMatchObject({ name: saved.name, revision: saved.revision + 2 });
+    expect(await listDeletedRoutines()).toEqual([]);
+    expect(await getRoutine(saved.id, saved.revision, false)).toMatchObject({ name: saved.name });
+  });
+
+  it('hides cloud mirrors and preserves pending local choreography through restore', async () => {
+    const routine = { ...newRoutine(), revision: 4, name: 'Pending choreography' };
+    const copy = await saveRoutineWorkingCopy({ routine, media: {} },
+      { expectedLocalVersion: null, cloud: true, cloudBaseRevision: 4 });
+    await cacheCloudRoutine({ ...routine, name: 'Cloud version' });
+    await hideCloudRoutine(routine.id, 5);
+    expect(await listCloudRoutines()).toEqual([]);
+    expect(await listRoutineWorkingCopies()).toEqual([]);
+    expect(await getRoutineWorkingCopy(routine.id)).toBeNull();
+    expect(stores.meta.has(`routine-trash-copy:${routine.id}`)).toBe(true);
+    await restoreRoutine(routine.id, 5, { routine: { ...routine, revision: 6, name: 'Cloud version' }, media: {} });
+    expect(await getRoutineWorkingCopy(routine.id)).toMatchObject({ localVersion: copy.localVersion + 1, cloudBaseRevision: 6,
+      pendingCloud: true, envelope: { routine: { name: 'Pending choreography', revision: 6 } } });
+  });
+
   async function publication() {
     const saved = await saveRoutine(await createDemoRoutine(), null);
     const published = await publishRoutine(saved.id, saved.revision);
@@ -4395,11 +4424,20 @@ describe('bounded file import', () => {
     expect(stores.tracks.size).toBe(1);
   });
 
-  it('rejects a converted native decode drift of 30ms before storage', async () => {
+  it('accepts AAC priming and final-frame padding without changing the source timeline', async () => {
     const duration = (9600 - 312) / 48000;
-    browserAudio(duration, duration + 0.03);
-    await expect(storeTrack(opusFile())).rejects.toThrow('audio_duration_mismatch');
-    expect(stores.tracks.size).toBe(0);
+    browserAudio(duration + 0.04, duration + 0.04, 1);
+    const track = await storeTrack(opusFile());
+    expect(track.duration).toBe(duration);
+    expect(stores.tracks.size).toBe(1);
+  });
+
+  it('uses the decoded source timeline rather than a container estimate when native audio needs conversion', async () => {
+    browserAudio(2.03, 2);
+    conversion.mockResolvedValueOnce({ blob: mockM4aContainer(2, 2), duration: 2 });
+    const track = await storeTrack(new File(['synthetic codec fixture'], 'synthetic.aiff', { type: 'audio/aiff' }));
+    expect(track.duration).toBe(2);
+    expect((await getTrackBlob(track.id))!.type).toBe('audio/mp4');
   });
 
   it.each([0, -1, NaN, Infinity, 361])('rejects invalid converter duration %s before storage', async duration => {

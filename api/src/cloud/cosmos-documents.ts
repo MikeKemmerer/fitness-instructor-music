@@ -209,11 +209,12 @@ export abstract class CloudDocumentsCosmos<Body, Entity extends DocumentState, C
   async mutate(headers: Headers, id: string, action: Mutation, input?: unknown): Promise<Body> {
     const actor = await this.auth.authenticate(headers, true, true);
     return this.admission.admitted(async claims => {
-      if (!['save', 'lock', 'unlock', 'publish', 'delete'].includes(action) || (input !== undefined && action !== 'save' && action !== 'lock')) {
+      if (!['save', 'lock', 'unlock', 'publish', 'delete', 'restore'].includes(action) || (input !== undefined && action !== 'save' && action !== 'lock')) {
         throw new ApiError(400, 'invalid_input');
       }
       const expected = revisionHeader(headers.get('if-match'));
-      const { value: oldHead, etag } = await this.head(id);
+      const { value: oldHead, etag } = await (action === 'restore' ? this.storedDocument(id) : this.head(id));
+      if (action === 'restore' && !oldHead.deleted) throw new ApiError(409, 'document_not_deleted');
       if (oldHead.draft.locked && action !== 'unlock' && !(action === 'lock' && input === undefined)) throw new ApiError(423, `${this.kind}_locked`);
       if (oldHead.draft.revision !== expected) throw new ApiError(412, 'revision_conflict');
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ApiError(412, 'revision_exhausted');

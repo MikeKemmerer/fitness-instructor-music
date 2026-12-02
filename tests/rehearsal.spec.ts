@@ -257,6 +257,60 @@ function syntheticWav(seconds: number): Buffer {
   return wav;
 }
 
+test('song cue choices default to none and deleted routines restore with their audio on mobile', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await demo(page);
+  const before = await savedTracks(page);
+  const source = before.routines[0]!;
+  const original = source.tracks[0]!;
+  const bytes = await page.evaluate(async id => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('fitness-rehearsal');
+      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise<{ blob: Blob }>((resolve, reject) => {
+      const request = database.transaction('tracks', 'readonly').objectStore('tracks').get(id);
+      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+    });
+    database.close();
+    return Array.from(new Uint8Array(await record.blob.arrayBuffer()));
+  }, original.id);
+  const file = { name: 'Synthetic cue copy.wav', mimeType: 'audio/wav', buffer: Buffer.from(bytes) };
+  const input = page.locator('#app > input[type=file][aria-label="Import audio"]');
+  const picker = page.getByRole('dialog', { name: 'Choose saved cues', exact: true });
+  await input.setInputFiles(file);
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole('combobox')).toHaveValue('');
+  await picker.getByRole('button', { name: 'Add selected audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('.notice [role="status"]')).toContainText('Routine saved locally.');
+  expect((await savedTracks(page)).routines.find(value => value.id === source.id)!.tracks.at(-1)!.cues).toEqual([]);
+  await input.setInputFiles(file);
+  await expect(picker).toBeVisible();
+  await picker.getByRole('combobox').selectOption('0');
+  const bounds = await picker.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+  expect(await picker.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await picker.getByRole('button', { name: 'Add selected audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('.notice [role="status"]')).toContainText('Routine saved locally.');
+  const saved = (await savedTracks(page)).routines.find(value => value.id === source.id)!;
+  expect(saved.tracks[0]!.cues).toEqual(original.cues);
+  expect(saved.tracks.at(-1)!.cues).toHaveLength(original.cues.length);
+  expect(saved.tracks.at(-1)!.cues[0]!.id).not.toBe(original.cues[0]!.id);
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('.editor-footer').getByRole('button', { name: 'Delete routine', exact: true }).click();
+  await page.getByRole('button', { name: 'Deleted routines', exact: true }).click();
+  const trash = page.getByRole('dialog', { name: 'Deleted routines', exact: true });
+  await trash.getByRole('button', { name: `Restore ${source.name}`, exact: true }).click();
+  await expect(trash.getByRole('status')).toContainText(`Restored ${source.name}.`);
+  await expect(trash.getByRole('button', { name: 'Close deleted routines', exact: true })).toBeFocused();
+  const restored = await savedTracks(page);
+  expect(restored.routines.find(value => value.id === source.id)!.tracks).toEqual(saved.tracks);
+  expect(restored.media).toHaveLength(before.media.length + 2);
+});
+
 const savedTracks = (page: Page) => page.evaluate(async () => {
   const stored = await new Promise<{ routines: Routine[]; localHeads: Routine[]; copies: RoutineWorkingCopy[]; media: { id: string; blob: Blob }[] }>((accept, reject) => {
     const request = indexedDB.open('fitness-rehearsal');
@@ -1792,6 +1846,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await expect(analysis).not.toHaveAttribute('open');
   await analysis.locator(':scope > summary').click();
   await song.getByRole('spinbutton', { name: 'Source', exact: true }).fill('120');
+  await song.getByRole('spinbutton', { name: 'First beat', exact: true }).fill('0');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('count');
   await row.getByRole('combobox', { name: 'Source', exact: true }).selectOption('timestamp');
   await expect(row.getByLabel('Value', { exact: true })).toHaveValue('1:05.5');

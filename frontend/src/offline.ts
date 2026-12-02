@@ -1,12 +1,14 @@
 import { openDB, type DBSchema, type IDBPTransaction } from 'idb';
 import { allRoutineFillers, allRoutineTracks, DEFAULT_BEEP_VOLUME, newRoutine, validFillerRecording, validateRoutine, type AudioAsset, type Filler, type FillerRecording, type Routine, type Track } from '../../shared/routine';
-import type { CloudRoutine } from '../../shared/cloud-contract';
+import { validateLibraryAnalysis, type CloudRoutine } from '../../shared/cloud-contract';
+import { pickAnalysis, type LibraryAnalysis } from './library-analysis';
 import { AAC_IMPORT } from '../../shared/audio-import';
 import { readAudioTags } from './audio-tags';
 import { validFadeProfile, type FadeProfile } from './fade-profile';
 import { hostedInvalidationEvent, hostedResetKey, hostedUserKey } from './hosted-session';
 import type { ClassAudio, ClassSetup, CloudMusicPlaylist, MusicPlaylist, PreparedClass, RevisionReference } from '../../shared/class-plan';
 import { checkedClassSetup, checkedMusicPlaylist, classFillers, snapshotClassAudio } from './session-runtime';
+import { envelopeCueSets, songCueSet, type SongCueSet } from '../../shared/song-cues';
 
 export const MAX_TRACK_BYTES = AAC_IMPORT.maxSourceBytes;
 export const MAX_TRACK_SECONDS = AAC_IMPORT.maxDuration;
@@ -20,6 +22,7 @@ interface StoredTrack {
   sha256?: string;
   filename?: string;
   fadeProfile?: FadeProfile;
+  analysis?: LibraryAnalysis;
 }
 
 function sourceFilename(name: string): string | undefined {
@@ -650,7 +653,10 @@ export async function getRoutineWorkingCopy(id: string): Promise<RoutineWorkingC
   const session = captureMutationSession();
   const connection = await database(session);
   try {
-    const value = await connection.get('routineWorkingCopies', id);
+    const transaction = connection.transaction(['routineWorkingCopies', 'meta']);
+    const value = await transaction.objectStore('meta').get(deletedKey('routine', id)) ? null
+      : await transaction.objectStore('routineWorkingCopies').get(id);
+    await transaction.done;
     session?.assert();
     return value ?? null;
   } finally { connection.close(); }
@@ -660,7 +666,12 @@ export async function listRoutineWorkingCopies(): Promise<RoutineWorkingCopy[]> 
   const session = captureMutationSession();
   const connection = await database(session);
   try {
-    const values = await connection.getAll('routineWorkingCopies');
+    const transaction = connection.transaction(['routineWorkingCopies', 'meta']);
+    const values: RoutineWorkingCopy[] = [];
+    for (const copy of await transaction.objectStore('routineWorkingCopies').getAll()) {
+      if (!await transaction.objectStore('meta').get(deletedKey('routine', copy.envelope.routine.id))) values.push(copy);
+    }
+    await transaction.done;
     session?.assert();
     return values.sort((left, right) => right.savedAt - left.savedAt);
   } finally { connection.close(); }
@@ -797,15 +808,21 @@ export async function reconcileRoutineWorkingCopy(envelope: CloudRoutine): Promi
   });
 }
 
-export async function deleteRoutineWorkingCopy(id: string, expectedLocalVersion: number): Promise<void> {
+export async function deleteRoutineWorkingCopy(id: string, expectedLocalVersion: number, archive = false): Promise<void> {
   const session = captureMutationSession();
   if (!Number.isSafeInteger(expectedLocalVersion) || expectedLocalVersion < 1) throw new Error('routine_conflict');
-  await mutate(session, ['routineWorkingCopies', 'meta'], async transaction => {
+  await mutate(session, ['routineWorkingCopies', 'routineHistory', 'meta'], async transaction => {
     const store = transaction.objectStore('routineWorkingCopies');
     const current = await store.get(id);
     if (!current || current.localVersion !== expectedLocalVersion) throw new Error('routine_conflict');
-    await store.delete(id);
+    if (archive && (current.envelope.routine.locked || current.envelope.routine.published)) throw new Error('routine_locked');
     const meta = transaction.objectStore('meta');
+    if (archive) {
+      await meta.put(String(current.envelope.routine.revision + 1), deletedKey('routine', id));
+      await meta.put(JSON.stringify(current), `routine-trash-copy:${id}`);
+      await transaction.objectStore('routineHistory').put(current.envelope.routine, JSON.stringify(['trash', id, current.localVersion]));
+    }
+    await store.delete(id);
     if (await meta.get('active') === id) {
       await meta.delete('active');
       await meta.delete('activeRoutineSelection');
@@ -959,13 +976,18 @@ export async function listCloudRoutines(): Promise<Routine[]> {
   const session = captureMutationSession();
   const connection = await database(session);
   try {
-    const transaction = connection.transaction(['cloudRoutines', 'cloudRoutineHistory']);
+    const transaction = connection.transaction(['cloudRoutines', 'cloudRoutineHistory', 'meta']);
     const routines = [...await transaction.objectStore('cloudRoutines').getAll(),
       ...await transaction.objectStore('cloudRoutineHistory').getAll()];
+    const hidden = new Set<string>();
+    for (const routine of routines) {
+      if (await transaction.objectStore('meta').get(deletedKey('routine', routine.id))) hidden.add(routine.id);
+    }
     await transaction.done;
     session?.assert();
     const latest = new Map<string, Routine>();
     for (const routine of routines) {
+      if (hidden.has(routine.id)) continue;
       checkRoutine(routine);
       const key = JSON.stringify([routine.id, routine.published]);
       if (routine.revision > (latest.get(key)?.revision ?? 0)) latest.set(key, routine);
@@ -1076,6 +1098,8 @@ async function deleteLocalEntity(
         if (working.envelope.routine.locked) throw new Error('routine_locked');
         if (working.envelope.routine.published) throw new Error('routine_published');
         deletedRevision = (previous?.revision ?? working.envelope.routine.revision) + 1;
+        await meta.put(JSON.stringify(working), `routine-trash-copy:${id}`);
+        await transaction.objectStore('routineHistory').put(working.envelope.routine, JSON.stringify(['trash', id, working.localVersion]));
         await workingStore.delete(id);
       } else if (working && previous) {
         if (working.pendingCloud || working.cloudAttempt || working.cloudBaseRevision !== null ||
@@ -1083,6 +1107,8 @@ async function deleteLocalEntity(
           workingContent(working.envelope) !== workingContent({ routine: previous as Routine, media: working.envelope.media })) {
           throw new Error('routine_conflict');
         }
+        await meta.put(JSON.stringify(working), `routine-trash-copy:${id}`);
+        await transaction.objectStore('routineHistory').put(working.envelope.routine, JSON.stringify(['trash', id, working.localVersion]));
         await workingStore.delete(id);
       }
     }
@@ -1107,6 +1133,93 @@ export function deleteRoutineAndWorkingCopy(
   id: string, expectedRoutineRevision: number | null, expectedLocalVersion: number,
 ): Promise<void> {
   return deleteLocalEntity('routine', id, expectedRoutineRevision, { localVersion: expectedLocalVersion });
+}
+
+export async function hideCloudRoutine(id: string, deletedRevision: number): Promise<void> {
+  const session = captureMutationSession();
+  if (!id || !Number.isSafeInteger(deletedRevision) || deletedRevision < 1) throw new Error('routine_conflict');
+  await mutate(session, ['meta', 'routineWorkingCopies', 'routineHistory'], async transaction => {
+    const meta = transaction.objectStore('meta');
+    const copies = transaction.objectStore('routineWorkingCopies');
+    const copy = await copies.get(id);
+    if (copy) {
+      await meta.put(JSON.stringify(copy), `routine-trash-copy:${id}`);
+      await transaction.objectStore('routineHistory').put(copy.envelope.routine, JSON.stringify(['trash', id, copy.localVersion]));
+      await copies.delete(id);
+    }
+    await meta.put(String(deletedRevision), deletedKey('routine', id));
+    await meta.put('cloud', `routine-trash-source:${id}`);
+    if (await meta.get('active') === id) {
+      await meta.delete('active'); await meta.delete('activeRoutineSelection');
+    }
+  });
+}
+
+export async function listDeletedRoutines(): Promise<Array<{ routine: Routine; revision: number; cloud: boolean }>> {
+  const session = captureMutationSession();
+  const connection = await database(session);
+  try {
+    const transaction = connection.transaction(['routines', 'routineWorkingCopies', 'cloudRoutines', 'meta']);
+    const copies = await transaction.objectStore('routineWorkingCopies').getAll();
+    for (let cursor = await transaction.objectStore('meta').openCursor(); cursor; cursor = await cursor.continue()) {
+      if (cursor.key.startsWith('routine-trash-copy:')) copies.push(JSON.parse(cursor.value) as RoutineWorkingCopy);
+    }
+    const values = [...await transaction.objectStore('cloudRoutines').getAll(), ...await transaction.objectStore('routines').getAll(),
+      ...copies.map(copy => copy.envelope.routine)];
+    const result = new Map<string, { routine: Routine; revision: number; cloud: boolean }>();
+    for (const routine of values) {
+      const deleted = await transaction.objectStore('meta').get(deletedKey('routine', routine.id));
+      if (!deleted) continue;
+      checkRoutine(routine);
+      const cloud = await transaction.objectStore('meta').get(`routine-trash-source:${routine.id}`) === 'cloud';
+      result.set(routine.id, { routine: structuredClone(routine), revision: Number(deleted), cloud });
+    }
+    await transaction.done; session?.assert();
+    return [...result.values()];
+  } finally { connection.close(); }
+}
+
+export async function restoreRoutine(id: string, expectedDeletedRevision: number, cloud?: CloudRoutine): Promise<void> {
+  const session = captureMutationSession();
+  if (!Number.isSafeInteger(expectedDeletedRevision) || expectedDeletedRevision < 1
+    || expectedDeletedRevision >= Number.MAX_SAFE_INTEGER) throw new Error('routine_conflict');
+  if (cloud) {
+    checkedWorkingEnvelope(cloud);
+    if (cloud.routine.published) throw new Error('routine_conflict');
+  }
+  await mutate(session, ['routines', 'routineHistory', 'routineWorkingCopies', 'meta'], async transaction => {
+    const meta = transaction.objectStore('meta');
+    const deleted = await meta.get(deletedKey('routine', id));
+    // A cloud routine can be restored on a device which has never cached it.
+    if ((!deleted && !cloud) || (deleted && Number(deleted) !== expectedDeletedRevision)
+      || (cloud && (cloud.routine.id !== id || cloud.routine.revision !== expectedDeletedRevision + 1))) throw new Error('routine_conflict');
+    if (!cloud && await meta.get(`routine-trash-source:${id}`) === 'cloud') throw new Error('cloud_head_required');
+    const routines = transaction.objectStore('routines');
+    const previous = await routines.get(id);
+    const store = transaction.objectStore('routineWorkingCopies');
+    const archived = await meta.get(`routine-trash-copy:${id}`);
+    const copy = archived ? JSON.parse(archived) as RoutineWorkingCopy : await store.get(id);
+    if (copy) {
+      checkedWorkingEnvelope(copy.envelope);
+      if (copy.envelope.routine.id !== id || !Number.isSafeInteger(copy.localVersion) || copy.localVersion < 1) throw new Error('routine_conflict');
+    }
+    if (!cloud && !previous && !copy) throw new Error('routine_not_found');
+    const revision = cloud?.routine.revision ?? expectedDeletedRevision + 1;
+    if (previous) {
+      const restored = cloud?.routine ?? { ...previous, revision, savedAt: Date.now() };
+      await transaction.objectStore('routineHistory').put(restored, revisionKey(id, revision));
+      await routines.put(restored, id);
+    }
+    if (copy) {
+      const envelope = cloud && !copy.pendingCloud ? structuredClone(cloud) : {
+        ...copy.envelope, routine: { ...copy.envelope.routine, revision, savedAt: Date.now() },
+      };
+      await putWorkingCopy(store, { ...copy, envelope, cloudBaseRevision: cloud ? revision : null,
+        cloudAttempt: undefined, localVersion: copy.localVersion + 1, savedAt: Date.now() });
+    }
+    await meta.delete(deletedKey('routine', id)); await meta.delete(`routine-trash-source:${id}`);
+    await meta.delete(`routine-trash-copy:${id}`);
+  });
 }
 
 export async function cacheCloudRoutine(routine: Routine): Promise<void> {
@@ -1886,6 +1999,54 @@ export async function getTrackBlob(id: string): Promise<Blob | undefined> {
   return (await verifiedTrack(id))?.blob;
 }
 
+export async function getTrackInfo(id: string): Promise<{ duration: number; sha256?: string; analysis?: LibraryAnalysis } | undefined> {
+  const record = await verifiedTrack(id);
+  return record ? { duration: record.duration, sha256: record.sha256,
+    ...(record.analysis ? { analysis: pickAnalysis(record.analysis) } : {}) } : undefined;
+}
+
+export async function saveTrackAnalysis(id: string, analysis: LibraryAnalysis): Promise<void> {
+  const session = captureMutationSession();
+  const snapshot = pickAnalysis(analysis);
+  await mutate(session, ['tracks'], async transaction => {
+    const store = transaction.objectStore('tracks');
+    const record = await store.get(id);
+    if (!record || validateLibraryAnalysis(snapshot, record.duration).length) throw new Error('invalid_audio');
+    await store.put({ ...record, analysis: snapshot }, id);
+  });
+}
+
+export async function listLocalSongCueSets(hashes: string[]): Promise<SongCueSet[]> {
+  const session = captureMutationSession();
+  const wanted = new Set(hashes);
+  const connection = await database(session);
+  let routines: Routine[];
+  let envelopes: CloudRoutine[];
+  try {
+    const transaction = connection.transaction(['routines', 'cloudRoutineEnvelopes', 'routineWorkingCopies', 'meta']);
+    routines = await transaction.objectStore('routines').getAll();
+    envelopes = [...await transaction.objectStore('cloudRoutineEnvelopes').getAll(),
+      ...(await transaction.objectStore('routineWorkingCopies').getAll()).map(copy => copy.envelope)];
+    for (let cursor = await transaction.objectStore('meta').openCursor(); cursor; cursor = await cursor.continue()) {
+      if (cursor.key.startsWith('routine-trash-copy:')) envelopes.push(checkedWorkingEnvelope((JSON.parse(cursor.value) as RoutineWorkingCopy).envelope));
+    }
+    await transaction.done; session?.assert();
+  } finally { connection.close(); }
+  const sets = new Map<string, SongCueSet>();
+  const keep = (set: SongCueSet) => {
+    const key = `${set.routineId}:${set.trackId}:${set.sha256}`;
+    if ((sets.get(key)?.revision ?? 0) <= set.revision) sets.set(key, set);
+  };
+  for (const routine of routines) {
+    for (const track of routine.tracks.filter(track => track.cues.length)) {
+      const info = await getTrackInfo(track.id); session?.assert();
+      if (info?.sha256 && wanted.has(info.sha256)) keep(songCueSet(routine, track, info.sha256));
+    }
+  }
+  for (const envelope of envelopes) for (const set of envelopeCueSets(envelope, wanted)) keep(set);
+  return [...sets.values()];
+}
+
 export async function getTrackFilename(id: string): Promise<string | undefined> {
   const session = captureMutationSession();
   const connection = await database(session);
@@ -2211,6 +2372,8 @@ function probeDuration(file: File): Promise<number> {
 }
 
 const CONVERTED_DURATION_EPSILON = (1024 + 1) / AAC_IMPORT.sampleRate;
+// Native AAC decoders can expose encoder priming plus the final padded frame.
+const NATIVE_AAC_DURATION_EPSILON = (2 * 1024 + 1) / AAC_IMPORT.sampleRate;
 const NATIVE_DECODE_TIMEOUT_MS = 30_000;
 let nativeDecodePending = false;
 
@@ -2445,13 +2608,11 @@ function canonicalAudioType(file: File, header: Uint8Array, container?: Containe
 }
 
 async function decodeNative(
-  file: File, session: MutationSession | undefined, expectedDuration?: number, onMetadata?: (duration: number) => void,
-  expectedChannels?: number,
+  file: File, session: MutationSession | undefined, expectedDuration?: number, expectedChannels?: number,
 ): Promise<number> {
   const metadataDuration = await probeDuration(file);
   session?.assert();
-  onMetadata?.(metadataDuration);
-  if (expectedDuration !== undefined && Math.abs(metadataDuration - expectedDuration) > CONVERTED_DURATION_EPSILON) {
+  if (expectedDuration !== undefined && Math.abs(metadataDuration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
     throw new Error('audio_duration_mismatch');
   }
   const bytes = await file.arrayBuffer();
@@ -2487,7 +2648,7 @@ async function decodeNative(
   if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 ||
     !Number.isInteger(decoded.numberOfChannels) || decoded.numberOfChannels < 1 || decoded.numberOfChannels > AAC_IMPORT.maxChannels ||
     decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
-  if (expectedDuration !== undefined && Math.abs(decoded.duration - expectedDuration) > CONVERTED_DURATION_EPSILON) {
+  if (expectedDuration !== undefined && Math.abs(decoded.duration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
     throw new Error('audio_duration_mismatch');
   }
   if (expectedChannels !== undefined && decoded.numberOfChannels !== expectedChannels) throw new Error('audio_channel_mismatch');
@@ -2559,9 +2720,9 @@ async function convertTrack(
     if (expectedChannels !== undefined && container.channels !== expectedChannels) throw new Error('audio_channel_mismatch');
     assertActive();
     const output = new File([converted.blob], `converted${AAC_IMPORT.extension}`, { type: AAC_IMPORT.contentType });
-    const decodedDuration = await decodeNative(output, session, converted.duration, undefined, container.channels);
+    const decodedDuration = await decodeNative(output, session, converted.duration, container.channels);
     assertActive();
-    if (expectedDuration !== undefined && Math.abs(decodedDuration - expectedDuration) > CONVERTED_DURATION_EPSILON) {
+    if (expectedDuration !== undefined && Math.abs(decodedDuration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
       throw new Error('audio_duration_mismatch');
     }
     return converted;
@@ -2619,7 +2780,8 @@ async function prepareTrack(
     let sourceDuration: number | undefined;
     let unstorable = false;
     try {
-      duration = await decodeNative(file, session, undefined, value => { sourceDuration = value; }, channels);
+      duration = await decodeNative(file, session, undefined, channels);
+      sourceDuration = duration;
       const nativeType = canonicalAudioType(file, header, container);
       // Formats the cloud can't store (AIFF, WMA, ...) are converted to M4A on import, like Opus.
       unstorable = !preserveBytes && !CLOUD_STORABLE_TYPES.has(nativeType);

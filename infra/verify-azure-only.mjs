@@ -101,6 +101,13 @@ export function failedGateReport(name, result) {
     browserVerified: false, azureWrites: false, deploymentApproved: false, previewRestoration: false };
 }
 
+export function typecheckDiagnostics(log, sourcePaths) {
+  const paths = new Set(sourcePaths);
+  return [...log.matchAll(/^([^\r\n(]+)\((\d+),(\d+)\): error (TS\d+):/gm)]
+    .map(([, path, line, column, code]) => ({ path: path.replaceAll('\\', '/'), line: Number(line), column: Number(column), code }))
+    .filter(diagnostic => paths.has(diagnostic.path)).slice(0, 50);
+}
+
 export function prepareSyntheticWorkspace(projectRoot = root) {
   const directory = resolve(projectRoot, 'local-media');
   assert(!existsSync(directory), 'CI checkout must not contain local-media.');
@@ -191,6 +198,9 @@ async function main() {
     } finally { closeSync(descriptor); }
     if (result.status !== 0 || result.signal || result.error) {
       const failure = failedGateReport(gate.name, result);
+      if (ci && gate.name.endsWith('-typecheck')) {
+        failure.diagnostics = typecheckDiagnostics(readFileSync(resolve(reports, `${gate.name}.log`), 'utf8'), inputs.map(input => input.path));
+      }
       const reportPath = resolve(reports, `${gate.name}.json`);
       if (ci && existsSync(reportPath)) {
         const report = JSON.parse(readFileSync(reportPath, 'utf8'));

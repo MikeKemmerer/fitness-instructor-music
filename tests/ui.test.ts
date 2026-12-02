@@ -91,7 +91,7 @@ describe('unified review source guards', () => {
     expect(main).toMatch(/await setActiveRoutine\(value.id\); identity\(\);[\s\S]*clearCloudSelection\(\); acceptWorkingCopy\(current\)/);
     expect(main).toContain('await listCloudRoutines()'); expect(main).toContain('await listRoutinePublications()');
     expect(main).not.toContain('localDelete.disabled ||= !!workingCopy');
-    expect(main.indexOf("await cloudLibrary.command(cloudEnvelope, 'delete'")).toBeLessThan(main.indexOf('await deleteRoutineWorkingCopy(id, copy.localVersion)'));
+    expect(main.indexOf("await cloudLibrary.command(cloudEnvelope, 'delete'")).toBeLessThan(main.indexOf('await hideCloudRoutine(id, deleted.routine.revision)'));
   });
   it('uses exact class authority and cache resolution without converting player selections', () => {
     const library = source('class-library.ts'); const main = source('main.ts');
@@ -129,6 +129,9 @@ describe('cue time text', () => {
 });
 
 const mocks = vi.hoisted(() => ({
+  MAX_TRACK_BYTES: 128 * 1024 * 1024, getTrackInfo: vi.fn(async () => undefined), saveTrackAnalysis: vi.fn(async () => undefined),
+  listLocalSongCueSets: vi.fn(async () => []), hideCloudRoutine: vi.fn(async () => undefined),
+  listDeletedRoutines: vi.fn(async () => []), restoreRoutine: vi.fn(async () => undefined),
   plexContexts: [] as Array<Parameters<typeof import('../frontend/src/plex-picker').createPlexPicker>[0]>,
   getRoutineWorkingCopy: vi.fn(), listRoutineWorkingCopies: vi.fn(async (): Promise<RoutineWorkingCopy[]> => []), saveRoutineWorkingCopy: vi.fn(), acknowledgeRoutineWorkingCopy: vi.fn(), clearActiveRoutine: vi.fn(),
   recordRoutineSyncAttempt: vi.fn(), reconcileRoutineWorkingCopy: vi.fn<(envelope: CloudRoutine) => Promise<RoutineWorkingCopy | null>>(async () => null), deleteRoutineWorkingCopy: vi.fn(),
@@ -3448,7 +3451,7 @@ describe('dedicated playlist workspace', () => {
       .mockResolvedValueOnce(song('two'));
     file.files = [selected, new File(['b'], 'b.wav')]; file.dispatchEvent(new Event('change'));
     expect(addMenu.open).toBe(false);
-    expect(mocks.storeTrack).toHaveBeenCalledWith(selected, expect.any(AbortSignal));
+    await vi.waitFor(() => expect(mocks.storeTrack).toHaveBeenCalledWith(selected, expect.any(AbortSignal)));
     expect(mocks.storeTrack).toHaveBeenCalledTimes(1); first.resolve(); await fixture.settled();
     expect(mocks.storeTrack).toHaveBeenCalledTimes(2); expect(fixture.root.querySelectorAll('.playlist-entry')).toHaveLength(2);
     fixture.button(t('undoEdit')).click(); expect(fixture.root.querySelectorAll('.playlist-entry')).toHaveLength(0);
@@ -4127,7 +4130,7 @@ describe('UI persistence and transport wiring', () => {
     mocks.getRoutine.mockResolvedValue(source); mocks.listRoutineWorkingCopies.mockResolvedValue([copy]);
     mocks.getRoutineWorkingCopy.mockResolvedValue(copy); mocks.deleteRoutineWorkingCopy.mockResolvedValue(undefined);
     await open(); expect(button(t('localDelete')).disabled).toBe(false); button(t('localDelete')).click();
-    await vi.waitFor(() => expect(mocks.deleteRoutineWorkingCopy).toHaveBeenCalledExactlyOnceWith(source.id, 11));
+    await vi.waitFor(() => expect(mocks.deleteRoutineWorkingCopy).toHaveBeenCalledExactlyOnceWith(source.id, 11, true));
     expect(mocks.deleteRoutine).not.toHaveBeenCalled(); expect(mocks.cacheCloudTrack).not.toHaveBeenCalled();
     expect(mocks.player.unload).not.toHaveBeenCalled(); await vi.waitFor(() => expect(button(t('newRoutine')).hidden).toBe(false));
   });
@@ -5223,7 +5226,7 @@ describe('UI persistence and transport wiring', () => {
     expect(currentDraft().tracks).toHaveLength(2);
     expect(currentDraft().tracks[1]!.title).toBe(filename);
     expect(file.name).toBe(filename);
-    expect(mocks.storeTrack).toHaveBeenCalledExactlyOnceWith(file);
+    expect(mocks.storeTrack).toHaveBeenCalledExactlyOnceWith(file, undefined);
     expect(notice.children[0]!.textContent).toBe(t('importedToast', { count: 1 }));
   });
 

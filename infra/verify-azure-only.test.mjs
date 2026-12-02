@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { assertBuildMode, assertSourceCoverage, collectScreenshots, failedGateReport, failedTests, requiredPlaywrightTests,
-  prepareSyntheticWorkspace, verificationEnvironment, verificationPlan } from './verify-azure-only.mjs';
+  prepareSyntheticWorkspace, typecheckDiagnostics, verificationEnvironment, verificationPlan } from './verify-azure-only.mjs';
 import { verifyPublicRelease } from './verify-azure-live.mjs';
 
 test('browser gates require isolated GitHub CI and private opt-ins fail closed', () => {
@@ -75,6 +75,8 @@ test('failed gate evidence exports only status fields, never raw child output or
   assert.equal(timedOut.signaled, true);
   assert.equal(timedOut.timedOut, true);
   assert.throws(() => assertSourceCoverage(failure, []));
+  assert.deepEqual(typecheckDiagnostics(`shared/song-cues.ts(10,4): error TS2345: ${privateOutput}\nlocal-media/private.ts(1,2): error TS1005: ${privateOutput}`,
+    ['shared/song-cues.ts']), [{ path: 'shared/song-cues.ts', line: 10, column: 4, code: 'TS2345' }]);
 });
 
 test('fresh CI creates the synthetic codec parent and refuses existing media or screenshots', () => {

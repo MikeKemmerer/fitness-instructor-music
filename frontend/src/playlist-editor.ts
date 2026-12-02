@@ -21,6 +21,7 @@ import { formatTime, t } from './i18n';
 import { actionMenu, dialogActions, element, field, gainSlider, iconButton, selectInput, setButtonIcon, transientText } from './ui';
 import { plexImportIcon } from './plex-icon';
 import type { PlaylistReference } from './class-composition';
+import { createSongImporter } from './song-import';
 
 interface PlaylistContext {
   hosted: boolean;
@@ -63,6 +64,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
   const root = element('section', 'playlist-workspace');
   root.setAttribute('aria-label', t('playlists'));
   const media = createCloudLibrary();
+  const songImporter = createSongImporter(media, context.hosted);
   const library = createClassLibrary(undefined, media);
   const saver = createPlaylistSave(library);
   let playlist: MusicPlaylist | null = null;
@@ -155,6 +157,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
   const importAudio = iconButton(t('import'), Plus, () => { if (editable()) file.click(); }, true);
   const restoreAddFocus = () => { if (!disposed && context.visible() && playlist) add.trigger.focus({ preventScroll: true }); };
   const picker = createAudioLibraryPicker({ library: media, hosted: context.hosted,
+    prepareSong: songImporter.prepare,
     available: editable, identity: () => `${playlist?.id}:${generation}`, remaining: () => 100 - (playlist?.tracks.length ?? 0),
     known: () => [...context.known(), ...knownPlaylists.map(value => ({ routine: { ...newRoutine(), tracks: value.playlist.tracks }, media: value.media })),
       { routine: { ...newRoutine(), tracks: playlist?.tracks ?? [] }, media: assets }],
@@ -171,7 +174,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     available: editable,
     identity: () => `${playlist?.id}:${generation}`,
     remaining: () => 100 - (playlist?.tracks.length ?? 0),
-    store: offline.storeTrack,
+    store: songImporter.store,
     beforePreview: stopPreview,
     keepFadeProfile: async (id, profile) => {
       const blob = await offline.getTrackBlob(id);
@@ -453,7 +456,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     available: () => !disposed && !busy && !context.busy(),
     identity: () => `${playlist?.id}:${generation}`,
     remaining: () => importLimit, playlistsOnly: true, requireCompletePlaylist: true,
-    store: offline.storeTrack,
+    store: songImporter.store,
     beforePreview: stopPreview,
     keepFadeProfile: async (id, profile) => {
       const blob = await offline.getTrackBlob(id);
@@ -621,7 +624,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     void run(async (transfer, assert) => {
       const failures: string[] = []; let imported = 0;
       for (const input of files) {
-        try { const track = await offline.storeTrack(input, transfer.signal); assert(); track.cues = []; delete track.after; playlist!.tracks.push(track); dirty = true; imported++; }
+        try { const track = await songImporter.store(input, transfer.signal); assert(); track.cues = []; delete track.after; playlist!.tracks.push(track); dirty = true; imported++; }
         catch (error) { assert(); failures.push(cloudErrorMessage(error)); }
       }
       observe(); render(); context.message([t('importedToast', { count: imported }), ...failures].join('\n'), !!failures.length);

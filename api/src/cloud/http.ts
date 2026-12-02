@@ -83,10 +83,11 @@ function readQuery(url: URL, parts: string[], method: string): { published: bool
   const managedRead = parts[0] === 'library' && ['songs', 'fillers'].includes(parts[1]!) && method === 'GET'
     && (parts.length === 2 || (parts.length === 4 && parts[3] === 'usage'));
   const mediaRead = !libraryRead && parts[0] === 'media' && method === 'GET' && (parts.length === 2 || (parts.length === 4 && parts[2] === 'chunks'));
-  const allowed = singleRead ? ['published', 'revision'] : listRead ? ['published']
+  const allowed = singleRead ? ['published', 'revision'] : listRead ? ['published', ...(parts[0] === 'routines' ? ['deleted'] : [])]
     : libraryRead || managedRead ? ['cursor'] : mediaRead ? ['routineId', 'playlistId', 'classId', 'revision'] : [];
   if (new Set(keys).size !== keys.length || keys.some(key => !allowed.includes(key))
-    || (url.searchParams.has('published') && !['true', 'false'].includes(url.searchParams.get('published')!))) {
+    || (url.searchParams.has('published') && !['true', 'false'].includes(url.searchParams.get('published')!))
+    || (url.searchParams.has('deleted') && !['true', 'false'].includes(url.searchParams.get('deleted')!))) {
     throw new ApiError(400, 'invalid_query');
   }
   const rawRevision = url.searchParams.get('revision');
@@ -242,7 +243,12 @@ export class CloudApi {
       }
       if (['routines', 'playlists', 'classes'].includes(parts[0]!)) {
         const documents = parts[0] === 'routines' ? this.routines : parts[0] === 'playlists' ? this.playlists : this.classes;
-        if (parts.length === 1 && method === 'GET') return json(await documents.list(request.headers, published));
+        if (parts[0] === 'routines' && parts[1] === 'cue-sets' && parts.length === 2 && method === 'POST') {
+          return json(await this.routines.cueSets(request.headers, await jsonBody(request, 8192)));
+        }
+        if (parts.length === 1 && method === 'GET') return json(parts[0] === 'routines'
+          ? await this.routines.list(request.headers, published, url.searchParams.get('deleted') === 'true')
+          : await documents.list(request.headers, published));
         if (parts.length === 1 && method === 'POST') return json(await documents.create(request.headers, await jsonBody(request)), 201);
         const id = parts[1]!;
         if (parts[0] === 'classes' && parts.length === 3 && parts[2] === 'prepare' && method === 'GET') {
@@ -258,6 +264,7 @@ export class CloudApi {
           if (parts[2] === 'lock') return json(await documents.mutate(request.headers, id, 'lock', await jsonBody(request, LIMITS.jsonBytes, true)));
           await emptyBody(request);
           if (parts[2] === 'duplicate') return json(await documents.duplicate(request.headers, id, published, revision), 201);
+          if (parts[0] === 'routines' && parts[2] === 'restore') return json(await this.routines.mutate(request.headers, id, 'restore'));
           if (parts[2] === 'unlock' || parts[2] === 'publish') return json(await documents.mutate(request.headers, id, parts[2]));
         }
       }

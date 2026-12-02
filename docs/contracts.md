@@ -1,5 +1,42 @@
 # Initial Rehearsal Contract
 
+## Import analysis, saved cues and recoverable routines
+
+- Song intake from device and Plex uses the same serial BPM/loudness analysis
+  path. Existing library analysis wins over new estimates. Analysis is cached with
+  the imported track and persisted with the immutable library asset when shared.
+  Later library changes do not rewrite existing routine snapshots. A failed
+  detector does not discard playable audio or the other detector's result.
+- Library selection verifies the asset bytes/hash and uses the cached, validated
+  decoded duration rather than comparing it against a catalog/container estimate.
+  Converted AAC permits at most two AAC frames plus one sample of native decoder
+  priming/padding; the source/converter comparison retains its tighter bound.
+  That source comparison uses a decoded source or a verified Opus granule timeline,
+  never an HTML media element's estimated container duration.
+  Byte, channel, decoded-memory and overall duration limits remain enforced.
+- Routine draft identity is its ID, not its storage location. A cloud head and
+  device working copy share one chooser row; pending device edits remain visible.
+- Routine deletion hides the head and preserves snapshots, music, publications
+  and saved cues. `GET /api/routines?deleted=true` lists hidden heads for authors.
+  `POST /api/routines/{id}/restore` requires the deleted revision in `If-Match`,
+  author role, CSRF/origin checks and the normal storage CAS/admission checks.
+  Restore advances the revision and preserves immutable history. Both Blob and
+  Cosmos backends support the same routes. Retained older tombstones are eligible.
+- Local trash uses the existing tombstone and private IndexedDB metadata stores;
+  archived working copies are removed from the active working-copy quota but are
+  retained for restore. Their routine snapshots continue to protect local music
+  references. Restoring a cloud routine preserves pending local choreography.
+- Saved song cue sets are derived from saved routine snapshots and associated by
+  SHA-256, never by title or artist. Soft deletion keeps that association intact.
+  `POST /api/routines/cue-sets` accepts up to 100 hashes and an optional cursor;
+  authors receive pages drawn from up to eight routine heads, including deleted
+  ones. Local saved/working snapshots supply offline choices.
+- Routine song imports offer one native-dialog selector per eligible song,
+  defaulting to **No cues**. Selected sets get fresh cue IDs; source routines are
+  unchanged. Count anchors are converted using the source beat grid; timestamp
+  and fixed-second interval semantics are preserved. Incompatible durations or
+  out-of-range cues are not offered. Walk-in/out music playlists remain cue-free.
+
 ## Routine Tempo and Beatmatching (Routine Schema v3)
 
 New routines use schema v3; v1/v2 routines remain readable and retain their prior

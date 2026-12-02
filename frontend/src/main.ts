@@ -14,7 +14,7 @@ import { createPlayer } from './player';
 import { createAudioPreview } from './audio-preview';
 import { detectTrackBpm } from './bpm';
 import { analyzeTrackLoudness } from './loudness';
-import { cacheCloudRoutine, createDemoRoutine, deleteRoutine, getCachedClassSetup, getPreparedClass, getCloudRoutine, getFillerRecordingBlob, getReadiness, getRoutine, listRoutines, publishRoutine, saveRoutine, saveTrackFadeProfile, setActiveRoutine, storeTrack, getTrackBlob, getTrackFadeProfile } from './offline';
+import { cacheCloudRoutine, createDemoRoutine, deleteRoutine, getCachedClassSetup, getPreparedClass, getCloudRoutine, getFillerRecordingBlob, getReadiness, getRoutine, listRoutines, publishRoutine, saveRoutine, saveTrackFadeProfile, setActiveRoutine, getTrackBlob, getTrackFadeProfile } from './offline';
 import { getFillerBuffer } from './filler-audio';
 import type { CloudRoutine, CloudRoutineSummary } from '../../shared/cloud-contract';
 import { captureCloudIdentity, getCloudContext, getCloudRole, refreshCloudSession, subscribeCloudSession, CloudRequestError } from './cloud-client';
@@ -47,9 +47,13 @@ import { actionMenu, activateAppUpdate, checkForAppUpdate, createClassMode, crea
 import { analysisFromEstimates } from './library-analysis';
 import { hostedCloudSelectionKey, hostedInvalidationEvent } from './hosted-session';
 import { createScreenWakeLock } from './wake-lock';
+import { hideCloudRoutine, listDeletedRoutines, restoreRoutine } from './offline';
+import { createSongImporter } from './song-import';
+import { chooseSongCues } from './song-cue-picker';
 
 const hostedPilot = import.meta.env.VITE_HOSTED_PILOT === 'true';
 const cloudLibrary = createCloudLibrary();
+const songImporter = createSongImporter(cloudLibrary, hostedPilot);
 const routineSaver = createRoutineSave(cloudLibrary);
 let workingCopy: RoutineWorkingCopy | null = null;
 let workingCopies: RoutineWorkingCopy[] = [];
@@ -396,15 +400,17 @@ fileInput.addEventListener('change', () => {
     if (draft.locked) throw new Error(t('lockedError'));
     if (allRoutineTracks(draft).length + files.length > 100) throw new Error(t('tooManyTracks'));
     routineOpen = true; chooserOpen = false;
-    let imported = 0;
+    const tracks: Track[] = [];
     const failures: string[] = [];
     for (const file of files) {
       notify(t('preparingAudio', { name: file.name }));
-      try { draft.tracks.push(await storeTrack(file)); imported += 1; dirty = true; }
+      try { tracks.push(await songImporter.store(file)); }
       catch (error) { failures.push(t('importFailure', { name: file.name, error: errorMessage(error) })); }
     }
+    if (!await chooseSongCues(tracks, cloudLibrary, hostedPilot)) return;
+    draft.tracks.push(...tracks); dirty ||= tracks.length > 0;
     refreshDraft(true);
-    notify([t('importedToast', { count: imported }), ...failures].join('\n'), failures.length > 0);
+    notify([t('importedToast', { count: tracks.length }), ...failures].join('\n'), failures.length > 0);
   });
 });
 
@@ -561,14 +567,14 @@ const deleteSelectedCloudRoutine = () => { void runCloud(async transfer => {
   if (!cloudEnvelope || !cloudSelection || cloudSelection.published) throw new Error('cloud_head_required');
   if (!confirm(t('cloudConfirmDelete', { name: draft.name }))) return;
   if (dirty && !confirm(t('confirmSwitch', { name: draft.name }))) return;
-  const copy = workingCopy;
   const id = cloudEnvelope.routine.id;
-  await cloudLibrary.command(cloudEnvelope, 'delete', false, transfer);
-  if (copy) await deleteRoutineWorkingCopy(id, copy.localVersion);
+  const deleted = await cloudLibrary.command(cloudEnvelope, 'delete', false, transfer);
+  await hideCloudRoutine(id, deleted.routine.revision);
   await clearActiveRoutine();
   workingCopies = workingCopies.filter(value => value.envelope.routine.id !== id);
   cloudRoutines = cloudRoutines.filter(routine => routine.id !== id);
   cachedCloudRoutines = cachedCloudRoutines.filter(routine => routine.id !== id);
+  savedRoutines = savedRoutines.filter(routine => routine.id !== id);
   clearCloudSelection();
   routineOpen = false; chooserOpen = true; selectedClass = null;
   draft = newRoutine();
@@ -1041,24 +1047,32 @@ const localPublish = iconButton(t('localPublish'), Send, () => { void runEditor(
 const deleteSelectedLocalRoutine = () => { void runEditor(async () => {
   if (cloudSelection || !canEdit() || draft.locked) throw new Error('routine_locked');
   if (persistedRevision === null) throw new Error(t('saveRoutineFirst'));
-  if (!confirm(t('confirmLibraryAction', { action: t('libraryDelete', { name: draft.name }) }))) return;
+  if (!confirm(t('cloudConfirmDelete', { name: draft.name }))) return;
   const source = draft;
   if (workingCopy) {
     const attempt = workingCopy.cloudAttempt;
-    if (hostedPilot && attempt) {
+    let remoteDeleted = false;
+    if (hostedPilot && (attempt || workingCopy.cloudBaseRevision !== null)) {
+      if (getCloudContext().access !== 'online' || navigator.onLine === false) throw new Error('cloud_head_required');
       const identity = captureCloudIdentity();
       let head: CloudRoutine | null = null;
       try { head = await cloudLibrary.readHead(source.id); }
-      catch (error) { if (!(error instanceof CloudRequestError && error.status === 404 && attempt.baseRevision === null)) throw error; }
+      catch (error) { if (!(error instanceof CloudRequestError && error.status === 404 && attempt?.baseRevision === null)) throw error; }
       identity();
       if (head) {
-        if (head.routine.revision !== (attempt.baseRevision ?? 0) + 1 || !sameSavedContent(head, attempt.envelope)) throw new Error('routine_conflict');
-        await cloudLibrary.command(head, 'delete'); identity();
+        const acknowledged = attempt && head.routine.revision === (attempt.baseRevision ?? 0) + 1 && sameSavedContent(head, attempt.envelope);
+        if (!acknowledged && head.routine.revision !== workingCopy.cloudBaseRevision) throw new Error('routine_conflict');
+        const deleted = await cloudLibrary.command(head, 'delete'); identity();
+        await hideCloudRoutine(source.id, deleted.routine.revision); identity(); remoteDeleted = true;
+        cloudRoutines = cloudRoutines.filter(value => value.id !== source.id);
+        cachedCloudRoutines = cachedCloudRoutines.filter(value => value.id !== source.id);
       }
     }
     const head = savedRoutines.find(value => value.id === source.id);
-    if (head) await deleteRoutineAndWorkingCopy(source.id, head.revision, workingCopy.localVersion);
-    else await deleteRoutineWorkingCopy(source.id, workingCopy.localVersion);
+    if (!remoteDeleted) {
+      if (head) await deleteRoutineAndWorkingCopy(source.id, head.revision, workingCopy.localVersion);
+      else await deleteRoutineWorkingCopy(source.id, workingCopy.localVersion, true);
+    }
   } else await deleteRoutine(source.id, persistedRevision);
   if (draft !== source) throw new Error('routine_conflict');
   await clearActiveRoutine();
@@ -1097,6 +1111,8 @@ editorPrepare.hidden = true;
 const editorDemo = demoButton();
 editorActions.append(newDraft, editorDemo, save, routineOverflow, editorPrepare);
 const audioPicker = createAudioLibraryPicker({ library: cloudLibrary,
+  prepareSong: songImporter.prepare,
+  beforeAdd: (tracks, signal) => chooseSongCues(tracks, cloudLibrary, hostedPilot, signal),
   preview: audioPreview, beforePreview: stopEditorAudio,
   restoreFocus: () => { if (!appDisposed && routineOpen && activeTab === 'edit') addTrackMenu.trigger.focus({ preventScroll: true }); },
   hosted: hostedPilot, known: () => [{ routine: draft, media: { ...cloudEnvelope?.media, ...draftMedia } }],
@@ -1110,7 +1126,8 @@ const plexPicker = createPlexPicker({
   available: () => routineOpen && canEdit() && !draft.locked && !editorBusy && !transportOperation.pending && !appDisposed,
   identity: () => `${draft.id}:${draftGeneration}`,
   remaining: () => 100 - allRoutineTracks(draft).length,
-  store: (file, signal) => storeTrack(file, signal),
+  store: songImporter.store,
+  beforeAdd: (tracks, signal) => chooseSongCues(tracks, cloudLibrary, hostedPilot, signal),
   keepFadeProfile: async (id, profile) => {
     const blob = await getTrackBlob(id);
     if (blob) await saveTrackFadeProfile(id, blob, profile);
@@ -1366,8 +1383,7 @@ function rememberLibrary(id?: string): void {
 async function deleteChooserRoutine(value: CloudRoutineSummary, source: 'local' | 'household', listedCopy?: RoutineWorkingCopy): Promise<void> {
   if (editorBusy || transportOperation.pending || appDisposed || value.locked || value.published
     || (hostedPilot && !['owner', 'editor'].includes(getCloudRole() ?? ''))) return;
-  const current = routineOpen && !selectedClass && draft.id === value.id && !draft.published
-    && source === (cloudSelection ? 'household' : 'local');
+  const current = routineOpen && !selectedClass && draft.id === value.id && !draft.published;
   if (current) {
     if (cloudSelection) deleteSelectedCloudRoutine(); else deleteSelectedLocalRoutine();
     return;
@@ -1396,12 +1412,13 @@ async function deleteChooserRoutine(value: CloudRoutineSummary, source: 'local' 
       }
     } else if (!copy && (!local || local.revision !== value.revision)) throw new Error('routine_conflict');
     if (local?.locked || local?.published) throw new Error('routine_locked');
-    if (!confirm(t('confirmLibraryAction', { action: t('libraryDelete', { name: value.name }) }))) return;
+    if (!confirm(t('cloudConfirmDelete', { name: value.name }))) return;
     assert();
-    if (head) await cloudLibrary.command(head, 'delete', false, transfer);
-    assert();
-    if (copy && local) await deleteRoutineAndWorkingCopy(value.id, local.revision, copy.localVersion);
-    else if (copy) await deleteRoutineWorkingCopy(value.id, copy.localVersion);
+    if (head) {
+      const deleted = await cloudLibrary.command(head, 'delete', false, transfer); assert();
+      await hideCloudRoutine(value.id, deleted.routine.revision);
+    } else if (copy && local) await deleteRoutineAndWorkingCopy(value.id, local.revision, copy.localVersion);
+    else if (copy) await deleteRoutineWorkingCopy(value.id, copy.localVersion, true);
     else if (local && !remote) await deleteRoutine(value.id, local.revision);
     assert();
     workingCopies = workingCopies.filter(item => item.envelope.routine.id !== value.id);
@@ -1419,6 +1436,76 @@ async function deleteChooserRoutine(value: CloudRoutineSummary, source: 'local' 
     finally { editorBusy = false; syncAvailability(); }
   }
 }
+async function openRoutineTrash(): Promise<void> {
+  if (editorBusy || transportOperation.pending || appDisposed || (hostedPilot && !['owner', 'editor'].includes(getCloudRole() ?? ''))) return;
+  const identity = hostedPilot ? captureCloudIdentity() : () => {};
+  const dialog = element('dialog', 'library-dialog routine-trash-dialog');
+  dialog.setAttribute('aria-label', t('deletedRoutines'));
+  const active = new AbortController();
+  const rows = element('div', 'routine-library');
+  const feedback = element('p', 'muted', t('cloudWorking')); feedback.setAttribute('role', 'status');
+  const close = iconButton(t('closeRoutineTrash'), X, () => dialog.close(), true); close.autofocus = true;
+  const assert = () => { identity(); if (appDisposed || active.signal.aborted) throw new Error('cloud_cancelled'); };
+  let busy = false;
+  dialog.addEventListener('cancel', event => { if (busy) { event.preventDefault(); feedback.textContent = t('cloudWorking'); } });
+  const buttons: HTMLButtonElement[] = [];
+  const unsubscribe = hostedPilot ? subscribeCloudSession(() => { try { assert(); } catch { dialog.close(); } }) : () => {};
+  dialog.addEventListener('close', () => { active.abort(); unsubscribe(); dialog.remove(); });
+  dialog.append(element('h1', '', t('deletedRoutines')), element('p', 'muted', t('routineTrashHint')), rows, feedback, dialogActions(close));
+  shell.append(dialog); dialog.showModal();
+  try {
+    const local = await listDeletedRoutines(); assert();
+    const online = hostedPilot && getCloudContext().access === 'online' && navigator.onLine !== false;
+    const cloud = online ? await cloudLibrary.list(false, { signal: active.signal }, true) : []; assert();
+    const entries = new Map(local.map(value => [value.routine.id, { value: value.routine as CloudRoutineSummary,
+      revision: value.revision, cloud: value.cloud }]));
+    for (const value of cloud) entries.set(value.id, { value, revision: value.revision, cloud: true });
+    feedback.textContent = entries.size ? (hostedPilot && !online ? t('routineTrashOffline') : '') : t('noDeletedRoutines');
+    for (const entry of [...entries.values()].sort((a, b) => a.value.name.localeCompare(b.value.name))) {
+      const row = element('div', 'routine-library-row');
+      const text = element('div'); text.append(element('span', 'library-row-name', entry.value.name),
+        element('span', 'muted', t(entry.cloud ? 'householdFilter' : 'localFilter')));
+      const restore = iconButton(t('restoreRoutine', { name: entry.value.name }), RotateCcw, () => {
+        if (busy) return;
+        let restored = false;
+        busy = true; close.disabled = true; buttons.forEach(button => { button.disabled = true; }); feedback.textContent = t('cloudWorking');
+        void (async () => {
+          try {
+            assert();
+            let result: CloudRoutine | undefined;
+            if (entry.cloud) {
+              try { result = await cloudLibrary.restore(entry.value.id, entry.revision, { signal: active.signal }); }
+              catch (error) {
+                if (!(error instanceof CloudRequestError && [409, 412].includes(error.status ?? 0))) throw error;
+                const head = await cloudLibrary.readHead(entry.value.id, { signal: active.signal }); assert();
+                if (head.routine.revision !== entry.revision + 1) throw error;
+                result = head;
+              }
+            }
+            assert();
+            await restoreRoutine(entry.value.id, entry.revision, result); assert();
+            if (result) cloudRoutines = [...cloudRoutines.filter(value => value.id !== result.routine.id || value.published), result.routine];
+            savedRoutines = await listRoutines(); assert();
+            workingCopies = await listRoutineWorkingCopies(); assert();
+            cachedCloudRoutines = await listCloudRoutines(); assert();
+            renderRoutineLibrary(); row.remove(); buttons.splice(buttons.indexOf(restore), 1);
+            restored = true;
+            feedback.textContent = t('routineRestored', { name: entry.value.name });
+          } catch (error) {
+            if (!active.signal.aborted) feedback.textContent = errorMessage(error);
+          } finally {
+            busy = false; close.disabled = false;
+            buttons.forEach(button => { button.disabled = button.dataset.offline === 'true'; });
+            if (restored) (buttons.find(button => !button.disabled) ?? close).focus();
+          }
+        })();
+      }, true);
+      restore.dataset.offline = String(entry.cloud && !online); restore.disabled = entry.cloud && !online;
+      buttons.push(restore); row.append(text, restore); rows.append(row);
+    }
+  } catch (error) { if (!active.signal.aborted) feedback.textContent = errorMessage(error); }
+}
+
 function renderRoutineLibrary(): void {
   const playerRole = hostedPilot && getCloudRole() === 'player';
   for (const [source, button] of sourceButtons) {
@@ -1436,15 +1523,16 @@ function renderRoutineLibrary(): void {
   const heads = [...new Map([...cachedCloudRoutines, ...cloudRoutines].map(value => [`${value.id}:${value.published}`, value])).values()];
   entries.push(...heads.map(value => ({ value, source: 'household' as const })));
   for (const copy of workingCopies) {
-    entries.push({ value: copy.envelope.routine, source: 'local', copy });
-    if (copy.cloudBaseRevision !== null && !copy.pendingCloud && !heads.some(value => value.id === copy.envelope.routine.id && !value.published)) {
-      entries.push({ value: copy.envelope.routine, source: 'household', copy });
-    }
+    const head = heads.find(value => value.id === copy.envelope.routine.id && !value.published);
+    const remote = copy.cloudBaseRevision !== null || !!copy.cloudAttempt || !!head;
+    const value = head && !copy.pendingCloud && head.revision > copy.envelope.routine.revision ? head : copy.envelope.routine;
+    entries.push({ value, source: remote ? 'household' : 'local', copy });
   }
   entries.push(...legacyClasses.map(legacy => ({ value: legacy.setup, source: legacy.source, legacy })));
   const key = (row: Row) => `${row.legacy ? 'class:' : ''}${row.value.id}`;
+  const consolidated = [...new Map(entries.map(row => [`${key(row)}:${row.value.published}`, row])).values()];
   const query = searchRoutines.value.trim().toLocaleLowerCase(locale);
-  const matches = entries.filter(row => row.value.name.toLocaleLowerCase(locale).includes(query)
+  const matches = consolidated.filter(row => row.value.name.toLocaleLowerCase(locale).includes(query)
     && librarySources.has(row.source) && libraryVersions.has(row.value.published ? 'published' : 'draft')
     && (!playerRole || (row.source === 'household' && row.value.published)) && (!favoritesOnly.checked || libraryFavorites.has(key(row))));
   const values = [...new Map(matches.map(row => [`${key(row)}:${row.source}:${row.value.published}`, row])).values()];
@@ -1457,6 +1545,7 @@ function renderRoutineLibrary(): void {
     const row = element('div', 'routine-library-row');
     const name = element('span', 'library-row-name', legacy ? t('legacyVariant', { name: value.name }) : value.name);
     const meta = element('span', 'muted', `${t(source === 'local' ? 'localFilter' : 'householdFilter')} / ${t(value.published ? 'exportPublished' : 'draft')}`);
+    if (copy?.pendingCloud) meta.textContent = t('savedPending');
     const text = element('div'); text.append(name, meta);
     const favorite = iconButton(t('favorite', { name: value.name }), Star, () => {
       const id = key(rowValue); if (libraryFavorites.has(id)) libraryFavorites.delete(id); else libraryFavorites.add(id);
@@ -1465,7 +1554,7 @@ function renderRoutineLibrary(): void {
     favorite.setAttribute('aria-pressed', String(libraryFavorites.has(key(rowValue))));
     const current = routineOpen && (legacy ? selectedClass?.setup.id === value.id && selectedClass.source === source
       : !selectedClass && draft.id === value.id && draft.published === value.published
-        && draft.revision === value.revision && source === (cloudSelection ? 'household' : 'local'));
+        && draft.revision === value.revision);
     if (current) text.append(element('span', 'current-routine', t('currentRoutine')));
     const open = iconButton(t('openRoutine', { name: value.name }), Download, () => {
       if (current && !legacy) { dismissChooser(); return; }
@@ -1531,7 +1620,8 @@ replaceDialog.append(element('h2', '', t('replaceAnother')), replaceTarget,
   dialogActions(cloudReplace, iconButton(t('cancel'), X, closeReplace, true)));
 shell.append(replaceDialog); overflowActions.insertBefore(replaceAnother, cloudDelete);
 const libraryToolbar = element('div', 'library-toolbar');
-libraryToolbar.append(locationMenu, statusMenu, field(t('favoritesOnly'), favoritesOnly), cloudRefresh);
+const routineTrash = iconButton(t('deletedRoutines'), RotateCcw, () => { void openRoutineTrash(); }, true);
+libraryToolbar.append(locationMenu, statusMenu, field(t('favoritesOnly'), favoritesOnly), cloudRefresh, routineTrash);
 cloudRefresh.hidden = !hostedPilot;
 routineLibrary.append(searchRoutines, libraryToolbar, cloudPanel, routineRows);
 editorTitle.append(draftIdentity);
@@ -2357,6 +2447,7 @@ function syncAvailability(): void {
   if (validationErrors.length) save.setAttribute('aria-describedby', validation.id);
   else save.removeAttribute('aria-describedby');
   const author = !hostedPilot || ['owner', 'editor'].includes(getCloudRole() ?? '');
+  routineTrash.hidden = !author; routineTrash.disabled = busy;
   for (const button of [save, lock, duplicate]) button.hidden = !author || !routineOpen;
   localSelection.hidden = true;
   newDraft.hidden = !author || routineOpen; newDraft.disabled = busy;

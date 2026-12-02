@@ -237,6 +237,34 @@ function atRevision(headers: Headers, revision: number): Headers {
   return result;
 }
 
+describe('recoverable routines and song cues', () => {
+  it('lists and restores tombstones through authorized HTTP routes without deleting audio or cues', async () => {
+    const { store, env, login, auth } = fixture();
+    const api = new CloudApi(store, env, auth.now);
+    const { headers } = await login();
+    const asset = await uploadAudio(api.media, headers);
+    const saved = await api.routines.create(headers, routine(asset));
+    const id = saved.routine.id;
+    await api.routines.mutate(atRevision(headers, 1), id, 'delete');
+    const trash = await api.handle(request('routines?deleted=true', 'GET', headers));
+    expect(trash.status).toBe(200);
+    expect(JSON.parse(String(trash.body)).routines).toMatchObject([{ id, revision: 2 }]);
+    const cues = await api.handle(request('routines/cue-sets', 'POST', headers, { hashes: [asset.sha256] }));
+    expect(cues.status).toBe(200);
+    expect(JSON.parse(String(cues.body)).sets).toMatchObject([{ routineId: id, sha256: asset.sha256, cues: [{ note: '=literal note' }] }]);
+    const player = await login('player');
+    expect((await api.handle(request('routines?deleted=true', 'GET', player.headers))).status).toBe(403);
+    expect((await api.handle(request('routines/cue-sets', 'POST', player.headers, { hashes: [asset.sha256] }))).status).toBe(403);
+    expect((await api.handle(request(`routines/${id}/restore`, 'POST', atRevision(player.headers, 2)))).status).toBe(403);
+    expect((await api.handle(request(`routines/${id}/restore`, 'POST', atRevision(headers, 1)))).status).toBe(412);
+    const restored = await api.handle(request(`routines/${id}/restore`, 'POST', atRevision(headers, 2)));
+    expect(restored.status).toBe(200);
+    expect(JSON.parse(String(restored.body)).routine).toMatchObject({ id, revision: 3, tracks: saved.routine.tracks });
+    expect((await api.media.catalog(asset.id)).asset).toEqual(asset);
+    expect((await api.routines.list(headers, false, true)).routines).toEqual([]);
+  });
+});
+
 async function activateLibrary(store: BlobStore): Promise<void> {
   await store.put('control/library-admission-v1', encode({ version: 1, exclusiveWriters: true }), null);
 }

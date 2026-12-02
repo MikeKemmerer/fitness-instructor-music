@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { routineCuePage } from './routine-cues';
 import type { CloudAsset, CloudRoutine, CloudRoutineSummary } from '../../../shared/cloud-contract';
 import { allRoutineTracks, type Routine } from '../../../shared/routine';
 import { parseRoutineContent, strictRecord } from '../validation';
@@ -62,13 +63,15 @@ export class CosmosRoutines extends CloudDocumentsCosmos<CloudRoutine, Routine, 
     return boundedContent({ routine, media: await resolveMedia(value.media, tracks, this.media, claims) });
   }
 
-  async list(headers: Headers, published: boolean): Promise<{ routines: CloudRoutineSummary[] }> {
+  async list(headers: Headers, published: boolean, deleted = false): Promise<{ routines: CloudRoutineSummary[] }> {
+    if (deleted && published) throw new ApiError(400, 'invalid_query');
     await this.auth.authenticate(headers, false, !published);
     const routines: CloudRoutineSummary[] = [];
     for (const id of await this.discover()) {
       let stored;
-      try { stored = await this.head(id); }
+      try { stored = await this.storedDocument(id); }
       catch (error) { if (error instanceof ApiError && error.status === 404) continue; throw error; }
+      if (stored.value.deleted !== deleted) continue;
       const pointer = published ? stored.value.published : stored.value.draft;
       if (pointer) routines.push({ id, name: pointer.name, revision: pointer.revision, locked: pointer.locked, published,
         ...(pointer.savedAt !== undefined ? { savedAt: pointer.savedAt } : {}) });
@@ -85,7 +88,13 @@ export class CosmosRoutines extends CloudDocumentsCosmos<CloudRoutine, Routine, 
       track.id = entryId;
       track.cues = track.cues.map(cue => ({ ...cue, id: randomUUID() }));
     }
+
     return { routine: { ...routine, id: randomUUID(), revision: 1, locked: false, published: false }, media };
+  }
+
+  async cueSets(headers: Headers, input: unknown) {
+    await this.auth.authenticate(headers, false, true);
+    return routineCuePage(input, () => this.discover(), async id => this.snapshot(id, (await this.storedDocument(id)).value.draft));
   }
 
   assetIds(body: CloudRoutine): string[] {

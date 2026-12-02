@@ -5,7 +5,7 @@ import { allRoutineTracks, type Track } from '../../shared/routine';
 import { captureCloudIdentity, getCloudContext, getCloudRole, subscribeCloudSession } from './cloud-client';
 import { cloudErrorMessage } from './cloud-ui';
 import { cloudHash, createCloudLibrary } from './cloud-library';
-import { cacheCloudTrack, getTrackBlob, getTrackFadeProfile, listCloudRoutines, listRoutines, listRoutineWorkingCopies, saveTrackFadeProfile } from './offline';
+import { cacheCloudTrack, getTrackBlob, getTrackInfo, getTrackFadeProfile, listCloudRoutines, listRoutines, listRoutineWorkingCopies, saveTrackFadeProfile } from './offline';
 import { readAudioTags } from './audio-tags';
 import { applyAnalysis, pickAnalysis, type LibraryAnalysis } from './library-analysis';
 import { formatNumber, formatTime, t } from './i18n';
@@ -41,6 +41,8 @@ export function createAudioLibraryPicker(context: {
   beforePreview?(): void;
   restoreFocus?(): void;
   duration?(blob: Blob, signal: AbortSignal): Promise<number>;
+  prepareSong?(track: Track, assetId: string, analysis: LibraryAnalysis | undefined, signal: AbortSignal): Promise<void>;
+  beforeAdd?(tracks: Track[], signal: AbortSignal): Promise<boolean>;
 }) {
   const command = iconButton(t('existingAudio'), Plus, open, true);
   let dialog: HTMLDialogElement | null = null;
@@ -183,14 +185,15 @@ export function createAudioLibraryPicker(context: {
       if (!blob || blob.size !== item.asset.bytes) throw new Error('missing_audio');
       const hash = await cloudHash(blob); check();
       if (hash !== item.asset.sha256) throw new Error('cloud_hash_mismatch');
-      const duration = await (context.duration ?? audioDuration)(blob, signal); check();
-      if (item.duration !== undefined && Math.abs(duration - item.duration) > 0.1) throw new Error('audio_duration_mismatch');
+      const info = context.duration ? undefined : await getTrackInfo(track.id); check();
+      // The hash proves identity; use the validated decoded timeline, not a catalog/container estimate.
+      const duration = context.duration ? await context.duration(blob, signal) : info?.duration ?? await audioDuration(blob, signal); check();
       if (!item.title || !item.artist) {
         const tags = await readAudioTags(blob); check();
         if (!item.title && tags.title) track.title = tags.title;
         if (!item.artist && tags.artist) track.artist = tags.artist;
       }
-      track.duration = duration; item.cacheTrackId = track.id;
+      track.duration = duration; track.firstBeat = 0; applyAnalysis(track, item.analysis); item.cacheTrackId = track.id;
       return track;
     };
     const preview = async (item: Item) => {
@@ -229,8 +232,10 @@ export function createAudioLibraryPicker(context: {
           if (profile) await saveTrackFadeProfile(track.id, blob, profile);
         } catch {}
         current();
+        await context.prepareSong?.(track, item.asset.id, item.analysis, signal); current();
         tracks.push(track); media[track.id] = structuredClone(item.asset);
       }
+      if (context.beforeAdd && !await context.beforeAdd(tracks, signal)) return;
       current(); context.added(tracks, media); dismiss?.();
     }); }, true);
     add.classList.add('primary');
