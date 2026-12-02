@@ -759,7 +759,18 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     expect(await records(page)).toMatchObject({ routineWorkingCopies: 1, tracks: 2 });
     await login(page, 'editor');
     expect(JSON.parse((await page.evaluate(() => localStorage.getItem('fitness-hosted-user')))!)).toMatchObject({ id: 'editor' });
-    expect(Object.values(await records(page)).every(count => count === 0)).toBe(true);
+    expect(Object.entries(await records(page)).filter(([store]) => store !== 'meta').every(([, count]) => count === 0)).toBe(true);
+    const metadata = await page.evaluate(async () => new Promise<Array<[IDBValidKey, unknown]>>((accept, reject) => {
+      const request = indexedDB.open('fitness-rehearsal'); request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const database = request.result; const transaction = database.transaction('meta');
+        const keys = transaction.objectStore('meta').getAllKeys(), values = transaction.objectStore('meta').getAll();
+        transaction.oncomplete = () => { database.close(); accept(keys.result.map((key, index) => [key, values.result[index]])); };
+        transaction.onabort = () => { database.close(); reject(transaction.error); };
+      };
+    }));
+    // The new account may initialize its empty derived catalog, but no private metadata may survive.
+    expect(metadata.every(([key, value]) => key === 'playlistCatalogBuilt' && value === '1')).toBe(true);
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
     await browserExpect(page.locator('details[data-track-id]')).toHaveCount(0);
   }));
@@ -1140,7 +1151,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await manager.getByRole('button', { name: 'Upload tracks', exact: true }).click();
     await browserExpect(manager.locator('.media-status')).toHaveText('Upload batch completed.');
     await browserExpect(manager.locator('.media-row')).toHaveCount(2);
-    const row = manager.locator('.media-row').filter({ hasText: 'House-one.wav' });
+    let row = manager.locator('.media-row').filter({ hasText: 'House-one' });
     await row.getByRole('button', { name: 'Edit audio metadata', exact: true }).click();
     const dialog = manager.getByRole('dialog', { name: 'Edit audio metadata', exact: true });
     await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('<House practice>');
@@ -1148,6 +1159,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await dialog.getByRole('spinbutton', { name: 'BPM', exact: true }).fill('126');
     const uploads = calls.filter(call => call.path === '/api/media/uploads' && call.method === 'POST').length;
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    row = manager.locator('.media-row').filter({ hasText: '<House practice>' });
     await browserExpect(dialog).toHaveCount(0); await browserExpect(row).toContainText('<House practice>');
     await browserExpect(row).toContainText('<Artist>'); await browserExpect(row).toContainText('126');
     expect(await row.locator('script,img').count()).toBe(0);

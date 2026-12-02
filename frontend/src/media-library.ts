@@ -491,7 +491,11 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     upload.title = t(kind === 'song' ? 'uploadAudio' : 'uploadFillers'); upload.setAttribute('aria-label', upload.title);
     const uploadLabel = upload.querySelector('span'); if (uploadLabel) uploadLabel.textContent = upload.title;
     section.setStatus(items.length ? t('libraryItemCount', { count: items.length }) : '');
-    if (!online()) status.textContent = t('audioOffline');
+    if (!online()) {
+      const access = getCloudContext().access;
+      status.textContent = access === 'forbidden' ? cloudErrorMessage(new CloudRequestError('forbidden'))
+        : access === 'signin-required' ? cloudErrorMessage(new CloudRequestError('signin_required')) : t('audioOffline');
+    }
     if (active() && !loaded && !loadRequested && !unavailable) queueMicrotask(() => {
       if (active() && !loadRequested && !blocked()) void refresh();
     });
