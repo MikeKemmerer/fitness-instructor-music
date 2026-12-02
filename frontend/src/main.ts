@@ -333,7 +333,7 @@ function selectTab(tab: typeof activeTab): void {
   editorSession?.syncAvailability();
   if (tab === 'playlists') playlistEditor?.enter();
   fillerLibrary.sync();
-  if (previous !== tab && (tab === 'settings' || tab === 'edit')) void fillerLibrary.refresh();
+  if (previous !== tab && (tab === 'playlists' || tab === 'edit')) void fillerLibrary.refresh();
   if (previous !== tab && tab === 'edit' && hostedPilot && !cloudRoutines.length && getCloudContext().access === 'online') void runCloud(loadHousehold);
   syncPracticeControls();
   if (tab === 'teach' && routineOpen) requestPreparation();

@@ -3022,7 +3022,7 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const remove = manager.querySelectorAll('button').find(node => node.title === t('deleteAudio'))!;
     const previewStops = appMocks.preview.stop.mock.calls.length;
     remove.click();
-    await vi.waitFor(() => expect(button(t('refreshAudio')).disabled).toBe(false));
+    await vi.waitFor(() => expect(manager.querySelectorAll('button').find(node => node.title === t('refreshAudio'))!.disabled).toBe(false));
     const dialog = manager.querySelector('dialog')!;
     expect(dialog.querySelectorAll('button').find(node => node.title === t('deleteAudio'))!.disabled).toBe(true);
     dialog.querySelectorAll('button').find(node => node.title === t('cancel'))!.click();

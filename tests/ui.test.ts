@@ -1915,7 +1915,7 @@ describe('editor committed controls', () => {
     const details = host.querySelectorAll('.beep-details')[0]!;
     expect(details.open).toBe(false);
     expect(details.children[0]!.tag).toBe('summary');
-    expect(details.children[0]!.textContent).toContain(t('beepCountdownSummary', { time: '0:10' }));
+    expect(details.children[0]!.children[1]!.textContent).toContain(t('beepCountdownSummary', { time: '0:10' }));
     // Zero shows the word "off" and stores 0; the volume snaps to 5% and beeps on commit.
     expect(input(t('beepEvery')).value).toBe(t('off'));
     expect(input(t('beepOnceRemaining')).value).toBe(t('off'));
@@ -1937,7 +1937,7 @@ describe('editor committed controls', () => {
     input(t('beepEvery')).value = '30';
     input(t('beepEvery')).dispatchEvent(new Event('input'));
     session.syncAvailability();
-    expect(details.children[0]!.textContent).toContain(t('beepRepeatSummary', { time: '0:30' }));
+    expect(details.children[0]!.children[1]!.textContent).toContain(t('beepRepeatSummary', { time: '0:30' }));
     const edits = changed.mock.calls.length;
     details.open = false;
     details.dispatchEvent(new Event('toggle'));
@@ -3222,9 +3222,10 @@ describe('inline class sequence', () => {
     fixture.component.dispose();
   });
 
-  it('starts every phase section collapsed, keeps it open across edits, and stores phase volume only when not 100%', () => {
+  it('starts every phase section collapsed, keeps it open across edits, and stores phase volume only when not 100%', async () => {
     const fixture = harness();
     fixture.toggle(t('enableWalkIn'), true);
+    await vi.waitFor(() => expect(fixture.component.working()).toBe(false));
     const phase = () => (fixture.component.beforeTracks as unknown as TestElement).querySelector('.phase-disclosure')!;
     expect(phase().open).toBeFalsy();
     phase().open = true; phase().dispatchEvent(new Event('toggle'));
@@ -4022,8 +4023,9 @@ describe('UI persistence and transport wiring', () => {
     source.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [{ ...source.tracks[0]!, id: 'arrival', title: 'Arrival', gain: 1.4 }] } };
     records.set(source.id, structuredClone(source)); await open(); await settled();
     const phase = nodes.filter(node => node.className === 'before-routine-phases').at(-1)!;
-    expect(phase.querySelectorAll('.gain-control')).toHaveLength(0);
-    expect(phase.querySelectorAll('input').some(input => input.type === 'range')).toBe(false);
+    const list = phase.querySelector('.phase-track-list')!;
+    expect(list.querySelectorAll('.gain-control')).toHaveLength(0);
+    expect(list.querySelectorAll('input')).toHaveLength(0);
     expect(phase.querySelector('.phase-track-list')!.querySelectorAll('.phase-track-title').map(node => node.textContent)).toEqual(['Arrival']);
     expect(currentDraft().sequence!.walkIn!.tracks[0]!.gain).toBe(1.4);
   });
@@ -4311,7 +4313,7 @@ describe('UI persistence and transport wiring', () => {
   });
 
   it('expires a short-file filler error on tab return without importing or clearing the chosen file', async () => {
-    await open(); button(t('settings')).click();
+    await open(); button(t('library')).click();
     await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
     vi.useFakeTimers(); vi.setSystemTime(1000);
     try {
@@ -4327,7 +4329,7 @@ describe('UI persistence and transport wiring', () => {
   });
 
   it('lists every built-in filler BPM in Settings before selecting a recording', async () => {
-    await open(); button(t('settings')).click();
+    await open(); button(t('library')).click();
     const library = nodes.find(node => node.classList.contains('filler-library'))!;
     const items = library.querySelectorAll('.filler-builtins')[0]!.children;
     expect(items).toHaveLength(5);
@@ -4342,7 +4344,7 @@ describe('UI persistence and transport wiring', () => {
     mocks.listFillerRecordings.mockResolvedValue([recording]);
     mocks.getFillerRecordingBlob.mockResolvedValue(new Blob([new Uint8Array(128)]));
     mocks.detectBpm.mockResolvedValue({ bpm: 120, firstBeat: 0, confidence: 0.6 });
-    await open(); const before = structuredClone(currentDraft()); button(t('settings')).click();
+    await open(); const before = structuredClone(currentDraft()); button(t('library')).click();
     await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
     const library = nodes.find(node => node.classList.contains('filler-library'))!;
     const select = library.querySelectorAll('select')[0]!;
@@ -4383,7 +4385,7 @@ describe('UI persistence and transport wiring', () => {
     mocks.getFillerRecordingBlob.mockResolvedValue(new Blob([new Uint8Array(128)]));
     mocks.analyzeLoudness.mockResolvedValue({ integratedLufs: -8, peakDbfs: 2, targetLufs: -8, recommendedGain: 1, limited: false, clippingRisk: true });
     await open(); const before = structuredClone(currentDraft());
-    button(t('settings')).click();
+    button(t('library')).click();
     await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
     const library = nodes.find(node => node.classList.contains('filler-library'))!;
     const selected = library.querySelectorAll('select')[0]!; selected.value = recording.id; selected.dispatchEvent(new Event('change'));
@@ -4403,7 +4405,7 @@ describe('UI persistence and transport wiring', () => {
     const snapshot = structuredClone(currentDraft());
     const recording: FillerRecording = { id: 'local-filler', name: 'Device loop', duration: 8,
       asset: { id: 'local-asset', bytes: 128, sha256: 'a'.repeat(64), contentType: 'audio/wav' } };
-    button(t('settings')).click();
+    button(t('library')).click();
     await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
     const panel = nodes.find(node => node.classList.contains('filler-library'))!;
     const picker = panel.querySelectorAll('label').find(node => node.textContent === t('fillerFile'))!.children[0]!;

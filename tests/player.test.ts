@@ -959,7 +959,7 @@ describe('local Web Audio player', () => {
     const value = routine();
     value.tracks = value.tracks.slice(0, 1).map(item => ({ ...item, gain: 0.8 }));
     storage.durations.push(11, 9);
-    const owned = (id: string) => ({ ...value.tracks[0], id, bpm: undefined, cues: [], gain: 0.8 });
+    const owned = (id: string) => ({ ...value.tracks[0], id, duration: storage.durations[Number(id)]!, bpm: undefined, cues: [], gain: 0.8 });
     value.sequence = { crossfade: 0, walkIn: { name: 'Arrival', tracks: [owned('3')] },
       walkOut: { name: 'Departure', tracks: [owned('4')] }, walkInGain: 0.5, walkOutGain: 1.25 };
     await player.load(value);
