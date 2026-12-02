@@ -323,7 +323,7 @@ export async function inspectLocalAudioReferences(asset: AudioAsset, recordingId
     });
     session?.assert();
     if (audioReferenceStores.some(name => !connection!.objectStoreNames.contains(name)) ||
-      Array.from(connection.objectStoreNames).some(name => name !== 'meta' && !audioReferenceStores.includes(name))) {
+      Array.from(connection.objectStoreNames).some(name => name !== 'meta' && name !== 'playlistCatalog' && !audioReferenceStores.includes(name))) {
       throw new Error('unknown_audio_reference_store');
     }
     transaction = connection.transaction([...audioReferenceStores], 'readonly');

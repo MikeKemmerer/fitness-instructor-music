@@ -180,6 +180,9 @@ class TestElement extends EventTarget {
   files: File[] = [];
   open = false;
   type = '';
+  max = '';
+  step = '';
+  get childElementCount() { return this.children.length; }
   showModal() { this.open = true; }
   close() { this.open = false; }
   attributes = new Map<string, string>();
