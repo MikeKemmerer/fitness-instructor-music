@@ -228,6 +228,7 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   const previous = iconButton(t('previousPage'), ChevronLeft, () => turnPage(-1));
   const next = iconButton(t('nextPage'), ChevronRight, () => turnPage(1));
   const pageSizeSelect = element('select'); pageSizeSelect.id = `audio-page-size-${kind}`;
+  pageSizeSelect.setAttribute('aria-label', t('tracksPerPage'));
   for (const size of pageSizes) { const option = element('option', '', String(size)); option.value = String(size); pageSizeSelect.append(option); }
   pageSizeSelect.value = String(pageSize);
   const pageSizeField = field(t('tracksPerPage'), pageSizeSelect); pageSizeField.setAttribute('for', pageSizeSelect.id);
