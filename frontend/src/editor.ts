@@ -814,6 +814,7 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
       },
       committed: () => commitTiming(),
     });
+    refreshers.push(() => { bpmInput.sync(track.bpm); firstBeatInput.sync(track.firstBeat); });
     const apply = iconButton(t('applyBpm'), Check, () => {
       if (!suggestionCurrent() || detecting) return;
       const estimate = suggestion!;
@@ -1292,15 +1293,19 @@ export function renderEditor(host: HTMLElement, routine: Routine, changed: (stru
   refreshers.push(syncBeeps);
   syncBeeps();
   // One row: Repeat | Countdown @ | Single warning (all seconds, 0 shows "off"), then the volume.
-  const beepStepper = (label: string, value: number, max: number, assign: (value: number) => void) => numberStepper({
-    label, value, min: 0, max, step: 1, decimals: 2, unit: t('secondsUnit'), offLabel: t('off'), editable,
-    change: next => mutate(() => assign(next)),
-  }).element;
+  const beepStepper = (label: string, read: () => number, max: number, assign: (value: number) => void) => {
+    const stepper = numberStepper({
+      label, value: read(), min: 0, max, step: 1, decimals: 2, unit: t('secondsUnit'), offLabel: t('off'), editable,
+      change: next => mutate(() => assign(next)),
+    });
+    refreshers.push(() => stepper.sync(read()));
+    return stepper.element;
+  };
   const beepFields = element('div', 'beep-row');
   beepFields.append(
-    beepStepper(t('beepEvery'), routine.beepEvery, 7200, value => { routine.beepEvery = value; }),
-    beepStepper(t('beepRemaining'), routine.beepRemaining, 1200, value => { routine.beepRemaining = value; }),
-    beepStepper(t('beepOnceRemaining'), routine.beepOnceRemaining ?? 0, 1200, value => { routine.beepOnceRemaining = value; }),
+    beepStepper(t('beepEvery'), () => routine.beepEvery, 7200, value => { routine.beepEvery = value; }),
+    beepStepper(t('beepRemaining'), () => routine.beepRemaining, 1200, value => { routine.beepRemaining = value; }),
+    beepStepper(t('beepOnceRemaining'), () => routine.beepOnceRemaining ?? 0, 1200, value => { routine.beepOnceRemaining = value; }),
   );
   // Volume snaps to 5% steps and sounds a beep at the chosen level once the change is committed.
   const beepVolume = makeRange(t('beepVolume'), 0, 100, Math.round((routine.beepVolume ?? DEFAULT_BEEP_VOLUME) * 20) * 5,
