@@ -579,7 +579,7 @@ describe('local Web Audio player', () => {
       samples.fill(0, 0, 44100);
       samples.fill(0.25, 44100, Math.floor((1 + duration / 2) * 44100));
       return { buffer: { length, duration: length / 44100, sampleRate: 44100, numberOfChannels: 1,
-        getChannelData: () => samples } as AudioBuffer, offset: 1 };
+        getChannelData: () => samples }, offset: 1 };
     });
     const value = routine();
     value.tracks[0].targetBpm = 132;
