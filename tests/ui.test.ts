@@ -18,7 +18,7 @@ import type { createCloudLibrary } from '../frontend/src/cloud-library';
 import { cueSeconds, newRoutine, type Cue, type FillerRecording, type Routine, type Track } from '../shared/routine';
 import type { PlayerState } from '../shared/player-contract';
 import type { AudioPreview, PreviewState } from '../shared/preview-contract';
-import { t } from '../frontend/src/i18n';
+import { formatTime, t } from '../frontend/src/i18n';
 import { contentFingerprint, hasInvalidCueTimes, sortedCues } from '../frontend/src/editor';
 import { isTransitionsReviewed, setTransitionsReviewed } from '../frontend/src/transition-review';
 import { createExportPanel } from '../frontend/src/export-panel';
@@ -26,9 +26,9 @@ import { defaultExportColumns, defaultPdfColumns, exportColumns, type ExportSnap
 import { startApplication } from '../frontend/src/bootstrap';
 import { formatCueTime, parseCueTime } from '../frontend/src/cue-time';
 import { createClassPanel } from '../frontend/src/class-panel';
-import { createPlaylistEditor } from '../frontend/src/playlist-editor';
+import { createPlaylistEditor, sortPlaylistChoices } from '../frontend/src/playlist-editor';
 import { createPlaylistLinks } from '../frontend/src/playlist-links';
-import { createClassComposition } from '../frontend/src/class-composition';
+import { createClassComposition, sharesPhasePlaylist } from '../frontend/src/class-composition';
 import { chooseImportName } from '../frontend/src/import-name';
 import { createRecoveryPanel } from '../frontend/src/draft-protection';
 import type { ClassSetup, CloudMusicPlaylist, MusicPlaylist, PreparedClass, RevisionReference } from '../shared/class-plan';
@@ -46,7 +46,7 @@ describe('unified review source guards', () => {
     expect(t('cloudSave')).toBe('Save'); expect(t('save')).toBe('Save');
     expect(t('addTrack')).toBe('Add track'); expect(t('cloudPublish')).toBe('Publish for playback');
   });
-  it('places name before chronological phases and uses symmetric spacing and stacked gain output', () => {
+  it('places name before chronological phases and uses symmetric spacing and inline gain output', () => {
     const editor = source('editor.ts');
     expect(editor.indexOf('form.append(nameFields)')).toBeLessThan(editor.indexOf('form.append(context.beforeTracks)'));
     expect(editor.indexOf('form.append(context.beforeTracks)')).toBeLessThan(editor.indexOf('form.append(tracks)'));
@@ -54,7 +54,8 @@ describe('unified review source guards', () => {
     const css = source('styles.css');
     expect(css).toMatch(/\.before-routine-phases, \.after-routine-phases \{[^}]*margin-block: 24px/);
     expect(css).toMatch(/\.routine-name-field \{[^}]*margin-block: 16px/);
-    expect(css).toMatch(/\.gain-control \.field \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+    expect(css).toMatch(/\.gain-control \.field \{[^}]*flex-direction: row;[^}]*flex-wrap: nowrap;/);
+    expect(css).toMatch(/\.gain-control input\[type=range\] \{[^}]*flex: 1 1 0;/);
     for (const engine of ['webkit-slider-runnable-track', 'moz-range-track']) {
       expect(css).toContain(`::-${engine}`);
     }
@@ -496,34 +497,51 @@ describe('unified routine controls', () => {
     expect(composition.pending()).toBe(false); expect(changed).toHaveBeenCalledTimes(1); composition.dispose();
   });
 
-  it('edits owned walk-in and walk-out gains through routine history without altering the source playlist', () => {
-    const routine = newRoutine(); const changed = vi.fn();
-    const track: Track = { id: 'arrival', title: 'Arrival', duration: 30, firstBeat: 0, bodyArea: '', cues: [], gain: 1.4 };
-    routine.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [structuredClone(track)] }, walkOut: { name: 'Exit', tracks: [{ ...track, id: 'exit' }] } };
-    const composition = createClassComposition({ hosted: false, routine: () => routine, source: () => 'local', busy: () => false,
-      recordings: () => [], managePlaylists: () => {}, changed, message: () => {} });
+  it('shows walk-in and walk-out as read-only song lists with an edit link and no level or import controls', () => {
+    const routine = newRoutine(); let busy = true; const editPlaylist = vi.fn();
+    const track: Track = { id: 'arrival', title: 'Arrival', artist: 'Lobby band', duration: 30, firstBeat: 0, bodyArea: '', cues: [], gain: 1.4 };
+    routine.sequence = { crossfade: 2,
+      walkIn: { name: 'Arrival', tracks: [structuredClone(track)], source: { id: 'arrival-list', revision: 1, published: false, location: 'local' } },
+      walkOut: { name: 'Exit', tracks: [{ ...track, id: 'exit', title: 'Exit' }], source: { id: 'exit-list', revision: 2, published: false, location: 'local' } } };
+    const composition = createClassComposition({ hosted: false, routine: () => routine, source: () => 'local', busy: () => busy,
+      recordings: () => [], managePlaylists: () => {}, editPlaylist, changed: () => {}, message: () => {} });
     composition.sync();
-    for (const [root, phase] of [[composition.beforeTracks, 'walkIn'], [composition.afterTracks, 'walkOut']] as const) {
-      const slider = (root as unknown as TestElement).querySelector('.gain-control')!.querySelector('input')!;
-      slider.value = String(gainToPosition(1.1)); slider.dispatchEvent(new Event('input'));
-      expect(routine.sequence[phase]!.tracks[0]!.gain).toBe(sliderGain(1.1));
+    for (const [root, title] of [[composition.beforeTracks, 'Arrival'], [composition.afterTracks, 'Exit']] as const) {
+      const phase = root as unknown as TestElement;
+      expect(phase.querySelectorAll('.gain-control')).toHaveLength(0);
+      expect(phase.querySelectorAll('input').some(input => input.type === 'range' || input.type === 'file')).toBe(false);
+      expect(phase.querySelectorAll('button').some(button => [t('importFromPlex'), t('plexFromPlaylist')].includes(button.title))).toBe(false);
+      const items = phase.querySelector('.phase-track-list')!.querySelectorAll('li');
+      expect(items).toHaveLength(1); expect(items[0]!.querySelector('.phase-track-title')!.textContent).toBe(title);
+      expect(items[0]!.querySelector('.phase-track-artist')!.textContent).toBe('Lobby band');
+      expect(items[0]!.querySelector('.phase-track-duration')!.textContent).toBe(formatTime(30));
     }
-    expect(changed).toHaveBeenCalledTimes(2); expect(track.gain).toBe(1.4);
-    routine.locked = true;
-    const slider = (composition.beforeTracks as unknown as TestElement).querySelector('.gain-control')!.querySelector('input')!;
-    slider.value = String(gainToPosition(0.5)); slider.dispatchEvent(new Event('input'));
-    expect(routine.sequence.walkIn!.tracks[0]!.gain).toBe(sliderGain(1.1)); composition.dispose();
+    const link = (composition.beforeTracks as unknown as TestElement).querySelectorAll('button').find(button => button.title === t('editPlaylistOrder'))!;
+    expect(link.disabled).toBe(true); busy = false; composition.sync(); expect(link.disabled).toBe(false);
+    link.click(); expect(editPlaylist).toHaveBeenCalledTimes(1); expect(editPlaylist).toHaveBeenCalledWith(routine.sequence.walkIn!.source);
+    composition.dispose();
   });
 
-  it('reenables owned phase sliders after preparation and lock transitions without rebuilding the sequence', () => {
-    const routine = newRoutine(); let busy = true;
-    routine.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [{ id: 'arrival', title: 'Arrival', duration: 30, firstBeat: 0, bodyArea: '', cues: [] }] } };
-    const composition = createClassComposition({ hosted: false, routine: () => routine, source: () => 'local', busy: () => busy,
+  it('warns that reordering affects both phases only while walk-in and walk-out share one playlist', () => {
+    const routine = newRoutine();
+    const phase = (name: string, id: string, location: 'local' | 'household' = 'local') => ({ name, tracks: [{ id: `${name}-track`, title: name, duration: 30, firstBeat: 0, bodyArea: '', cues: [] }],
+      source: { id, revision: 1, published: false, location } });
+    routine.sequence = { crossfade: 2, walkIn: phase('Arrival', 'lobby'), walkOut: phase('Exit', 'lobby') };
+    expect(sharesPhasePlaylist(routine.sequence)).toBe(true);
+    const composition = createClassComposition({ hosted: false, routine: () => routine, source: () => 'local', busy: () => false,
       recordings: () => [], managePlaylists: () => {}, changed: () => {}, message: () => {} });
-    composition.sync(); const input = (composition.beforeTracks as unknown as TestElement).querySelector('.gain-control')!.querySelector('input')!;
-    expect(input.disabled).toBe(true); busy = false; composition.sync(); expect(input.disabled).toBe(false);
-    routine.locked = true; composition.sync(); expect(input.disabled).toBe(true);
-    routine.locked = false; composition.sync(); expect(input.disabled).toBe(false); composition.dispose();
+    composition.sync();
+    const notices = () => [composition.beforeTracks, composition.afterTracks]
+      .map(root => (root as unknown as TestElement).querySelector('.phase-shared-notice')!);
+    expect(notices().map(notice => [notice.hidden, notice.textContent])).toEqual([[false, t('sharedPhasePlaylist')], [false, t('sharedPhasePlaylist')]]);
+    routine.sequence.walkOut = phase('Exit', 'departure'); composition.sync();
+    expect(notices().map(notice => notice.hidden)).toEqual([true, true]);
+    routine.sequence.walkOut = phase('Exit', 'lobby', 'household'); composition.sync();
+    expect(notices().map(notice => notice.hidden)).toEqual([true, true]);
+    delete routine.sequence.walkOut; composition.sync();
+    expect(sharesPhasePlaylist(routine.sequence)).toBe(false);
+    expect((composition.beforeTracks as unknown as TestElement).querySelector('.phase-shared-notice')!.hidden).toBe(true);
+    composition.dispose();
   });
 
   it('refuses count conversion when imported BPM is unknown', () => {
@@ -3336,7 +3354,7 @@ describe('dedicated playlist workspace', () => {
   it('stages Open before accepting Discard and preserves the current draft after failed Open or Cancel', async () => {
     const other = mix('other'); local.set(other.id, other);
     const fixture = await harness(); fixture.button(t('newPlaylist')).click(); fixture.changeName('Unsaved');
-    fixture.button(t('openDifferentPlaylist')).click(); fixture.button(t('openRoutine', { name: other.name })).click();
+    fixture.button(t('openRoutine', { name: other.name })).click();
     fixture.button(t('cancel'), fixture.modal()).click(); expect(fixture.input().value).toBe('Unsaved');
     fixture.button(t('openRoutine', { name: other.name })).click(); mocks.getMusicPlaylist.mockResolvedValueOnce(null);
     fixture.button(t('discard'), fixture.modal()).click(); await fixture.settled();
@@ -3344,6 +3362,66 @@ describe('dedicated playlist workspace', () => {
     fixture.button(t('cancel'), fixture.modal()).click();
     fixture.button(t('openRoutine', { name: other.name })).click(); fixture.button(t('discard'), fixture.modal()).click(); await fixture.settled();
     expect(fixture.input().value).toBe('other'); expect(selection?.id).toBe(other.id);
+  });
+  it('sorts playlists by name or latest save without mutating the catalog', () => {
+    type Entry = { playlist: { name: string }; copy?: { savedAt: number } };
+    const values: Entry[] = [{ playlist: { name: 'beta' }, copy: { savedAt: 5 } }, { playlist: { name: 'Alpha' } },
+      { playlist: { name: 'gamma' }, copy: { savedAt: 9 } }, { playlist: { name: 'alpha 2' } }];
+    expect(sortPlaylistChoices(values, 'name').map(value => value.playlist.name)).toEqual(['Alpha', 'alpha 2', 'beta', 'gamma']);
+    expect(sortPlaylistChoices(values, 'recent').map(value => value.playlist.name)).toEqual(['gamma', 'beta', 'Alpha', 'alpha 2']);
+    expect(values[0]!.playlist.name).toBe('beta');
+  });
+  it('re-sorts and filters hosted rows from the toolbar and remembers only the view preference', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
+    vi.spyOn(cloudState, 'getCloudRole').mockReturnValue('editor'); vi.spyOn(cloudState, 'captureCloudIdentity').mockReturnValue(() => {});
+    vi.spyOn(cloudState, 'getCloudContext').mockReturnValue({ access: 'offline', user: null, expiresAt: null });
+    for (const name of ['beta', 'Alpha']) local.set(name, mix(name));
+    saved.set('beta', { envelope: { playlist: mix('beta'), media: {} }, localVersion: 1, cloudBaseRevision: null, pendingCloud: false, savedAt: 10 });
+    saved.set('gamma', { envelope: { playlist: mix('gamma'), media: {} }, localVersion: 1, cloudBaseRevision: null, pendingCloud: true, savedAt: 50 });
+    const fixture = await harness(true);
+    const names = () => fixture.root.querySelectorAll('.playlist-row-name').map(node => node.textContent);
+    const choose = (title: string, value: string) => {
+      const select = fixture.root.querySelectorAll('select').find(node => node.title === title)!;
+      expect(select.hidden).toBe(false); select.value = value; select.dispatchEvent(new Event('change'));
+    };
+    expect(names()).toEqual(['Alpha', 'beta', 'gamma']);
+    choose(t('sortPlaylists'), 'recent'); expect(names()).toEqual(['gamma', 'beta', 'Alpha']);
+    choose(t('filterPlaylists'), 'household'); expect(names()).toEqual(['gamma']);
+    choose(t('filterPlaylists'), 'local'); expect(names()).toEqual(['beta', 'Alpha']);
+    expect(JSON.parse(store.get('fitness-playlist-view')!)).toEqual({ sort: 'recent', filter: 'local' });
+  });
+  it('expands the open playlist inline, folds it away without closing it, and keeps the level on one row', async () => {
+    const value = mix('arrival', 'Arrival'); value.tracks = [song('one')]; local.set(value.id, value); local.set('other', mix('other', 'Other'));
+    const fixture = await harness();
+    expect(fixture.root.querySelectorAll('select').find(node => node.title === t('filterPlaylists'))!.hidden).toBe(true);
+    const toggle = () => fixture.button(t('openRoutine', { name: 'Arrival' }));
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    toggle().click(); await fixture.settled();
+    const row = toggle().parentNode!; const editor = row.querySelector('.playlist-editor')!;
+    expect(row.getAttribute('aria-current')).toBe('true'); expect(toggle().getAttribute('aria-controls')).toBe(editor.id);
+    expect(toggle().getAttribute('aria-expanded')).toBe('true'); expect(editor.hidden).toBe(false);
+    toggle().click(); expect(toggle().getAttribute('aria-expanded')).toBe('false'); expect(editor.hidden).toBe(true);
+    expect(fixture.input().value).toBe('Arrival'); expect(selection?.id).toBe(value.id);
+    toggle().click(); expect(toggle().getAttribute('aria-expanded')).toBe('true'); expect(editor.hidden).toBe(false);
+    const level = fixture.root.querySelector('.gain-control')!.querySelector('label')!;
+    expect(level.children.map(node => node.tag)).toEqual(['span', 'output', 'input']);
+    const [, output, slider] = level.children as [TestElement, TestElement, TestElement];
+    expect(output.textContent).toBe('140%');
+    slider.value = String(gainToPosition(1)); slider.dispatchEvent(new Event('input'));
+    expect(output.textContent).toBe(`${Math.round(sliderGain(1) * 100)}%`); expect(slider.getAttribute('aria-valuetext')).toBe(output.textContent);
+  });
+  it('opens a playlist requested from Routines expanded and reports one that no longer exists', async () => {
+    local.set('arrival', mix('arrival', 'Arrival')); local.set('other', mix('other', 'Other'));
+    const fixture = await harness(); const reference = { id: 'arrival', revision: 1, published: false, location: 'local' as const };
+    const toggle = () => fixture.button(t('openRoutine', { name: 'Arrival' }));
+    await fixture.session.openPlaylist(reference); await fixture.settled();
+    expect(fixture.input().value).toBe('Arrival'); expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    await vi.waitFor(() => expect(document.activeElement).toBe(toggle()));
+    toggle().click(); expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    await fixture.session.openPlaylist(reference); expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    await fixture.session.openPlaylist({ id: 'missing', revision: 1, published: false });
+    expect(fixture.message).toHaveBeenCalledWith(t('playlistUnavailable'), true);
   });
   it('blocks saves during another editor transfer and preserves a dirty draft when a saved Cloud copy is acknowledged', async () => {
     vi.spyOn(cloudState, 'getCloudRole').mockReturnValue('editor');
@@ -3812,15 +3890,14 @@ describe('UI persistence and transport wiring', () => {
     expect(library.querySelectorAll('h2')).toHaveLength(0);
   });
 
-  it('unified app: restores adopted phase gain through the one routine Undo and Redo pair', async () => {
-    source.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [{ ...source.tracks[0]!, id: 'arrival', gain: 1.4 }] } };
+  it('unified app: shows an adopted walk-in as a read-only song list without level controls', async () => {
+    source.sequence = { crossfade: 2, walkIn: { name: 'Arrival', tracks: [{ ...source.tracks[0]!, id: 'arrival', title: 'Arrival', gain: 1.4 }] } };
     records.set(source.id, structuredClone(source)); await open(); await settled();
-    const slider = () => nodes.filter(node => node.className === 'before-routine-phases').at(-1)!.querySelector('.gain-control')!.querySelector('input')!;
-    slider().value = String(gainToPosition(1.15)); slider().dispatchEvent(new Event('input'));
-    expect(currentDraft().sequence!.walkIn!.tracks[0]!.gain).toBe(sliderGain(1.15));
-    button(t('undoEdit')).click(); expect(currentDraft().sequence!.walkIn!.tracks[0]!.gain).toBe(1.4);
-    button(t('redoEdit')).click(); expect(currentDraft().sequence!.walkIn!.tracks[0]!.gain).toBe(sliderGain(1.15));
-    expect(source.sequence.walkIn!.tracks[0]!.gain).toBe(1.4);
+    const phase = nodes.filter(node => node.className === 'before-routine-phases').at(-1)!;
+    expect(phase.querySelectorAll('.gain-control')).toHaveLength(0);
+    expect(phase.querySelectorAll('input').some(input => input.type === 'range')).toBe(false);
+    expect(phase.querySelector('.phase-track-list')!.querySelectorAll('.phase-track-title').map(node => node.textContent)).toEqual(['Arrival']);
+    expect(currentDraft().sequence!.walkIn!.tracks[0]!.gain).toBe(1.4);
   });
 
   it('unified app: saves the whole working routine once locally and keeps Undo functional', async () => {

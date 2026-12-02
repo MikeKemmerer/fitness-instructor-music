@@ -796,17 +796,21 @@ test('playlist workspace Open Close Save and import Undo preserve independent ro
   }));
   const saved = (await readCopies())[0]!; expect(saved.pendingCloud).toBe(false);
   expect(saved.envelope.playlist.tracks.every(track => track.cues.length === 0 && track.after === undefined)).toBe(true);
-  const opener = panel.getByRole('button', { name: 'Open different playlist', exact: true });
+  const current = panel.locator('.playlist-library-row[aria-current="true"]');
+  const toggle = current.locator('.playlist-row-toggle');
   for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 700 }]) {
     await page.setViewportSize(viewport);
-    await opener.scrollIntoViewIfNeeded();
-    const bounds = await panel.locator('.playlist-editor').boundingBox(); const scroll = await page.evaluate(() => window.scrollY);
-    await opener.click(); const chooser = page.getByRole('dialog', { name: 'Open playlist', exact: true });
-    await expect(chooser).toBeVisible(); await expectMenuInsideViewport(chooser);
-    await expect(chooser.locator('[aria-current="true"]')).toContainText('Arrival');
-    expect(await panel.locator('.playlist-editor').boundingBox()).toEqual(bounds); expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
-    await page.screenshot({ path: `test-results/playlist-chooser-${viewport.width}.png`, fullPage: true });
-    await chooser.getByRole('button', { name: 'Close playlist chooser', exact: true }).click(); await expect(opener).toBeFocused();
+    await expect(current).toContainText('Arrival');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(current.locator('.playlist-editor')).toBeVisible();
+    await toggle.click(); await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel.locator('.playlist-editor')).toBeHidden(); await expect(toggle).toBeFocused();
+    await page.screenshot({ path: `test-results/playlist-list-${viewport.width}.png`, fullPage: true });
+    await toggle.click(); await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(panel.getByLabel('Playlist name', { exact: true })).toHaveValue('Arrival');
+    const level = panel.locator('.gain-control').first();
+    const [label, slider] = await Promise.all([level.locator('.gain-percent').boundingBox(), level.locator('input[type=range]').boundingBox()]);
+    expect(Math.abs(label!.y + label!.height / 2 - (slider!.y + slider!.height / 2)), 'track level stays on one line').toBeLessThan(8);
     for (const selector of ['#app > input[type=file]', '#panel-playlists input[type=file]']) {
       const dimensions = await page.locator(selector).evaluate(node => {
         const bounds = node.getBoundingClientRect();

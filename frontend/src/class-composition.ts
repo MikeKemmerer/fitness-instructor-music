@@ -1,6 +1,6 @@
-import { ListMusic, RefreshCw } from 'lucide';
+import { ArrowUpDown, ListMusic, RefreshCw } from 'lucide';
 import type { MusicPlaylist } from '../../shared/class-plan';
-import { allRoutineTracks, newRoutine, type AudioAsset, type FillerRecording, type Routine, type RoutineSequence } from '../../shared/routine';
+import { allRoutineTracks, newRoutine, type AudioAsset, type FillerRecording, type Routine, type RoutinePlaylist, type RoutineSequence } from '../../shared/routine';
 import { createClassLibrary, type ClassSelection } from './class-library';
 import { captureCloudIdentity, getCloudContext, getCloudRole } from './cloud-client';
 import { cloudErrorMessage } from './cloud-ui';
@@ -8,15 +8,22 @@ import { createCloudLibrary } from './cloud-library';
 import { createPlaylistLinks, type SavedPlaylist } from './playlist-links';
 import { fillerControls } from './filler-controls';
 import * as offline from './offline';
-import { t } from './i18n';
-import { element, field, gainSlider, iconButton, numberInput, selectInput } from './ui';
+import { formatTime, t } from './i18n';
+import { element, field, iconButton, numberInput, selectInput } from './ui';
 
 type Phase = 'walkIn' | 'before' | 'after' | 'walkOut';
 const phases: Phase[] = ['walkIn', 'before', 'after', 'walkOut'];
 const labels = { walkIn: 'enableWalkIn', before: 'enableBefore', after: 'enableAfter', walkOut: 'enableWalkOut' } as const;
+export type PlaylistReference = NonNullable<RoutinePlaylist['source']>;
 export interface PhaseChoices {
   enabled: Record<Phase, boolean>;
   retained: Partial<Pick<RoutineSequence, Phase>>;
+}
+
+/** True when walk-in and walk-out were both adopted from the same saved playlist. */
+export function sharesPhasePlaylist(sequence: RoutineSequence | undefined): boolean {
+  const first = sequence?.walkIn?.source; const second = sequence?.walkOut?.source;
+  return !!first && !!second && first.id === second.id && (first.location ?? '') === (second.location ?? '');
 }
 
 export function createClassComposition(context: {
@@ -30,8 +37,11 @@ export function createClassComposition(context: {
   editable?(): boolean;
   recordings(): FillerRecording[];
   adoptMedia?(media: Record<string, AudioAsset>): void;
+  /** Media already known for the current routine; lets Refresh compare linked playlist content. */
+  knownMedia?(): Record<string, AudioAsset>;
   managePlaylists(): void;
-  importPlaylist?(limit: number): Promise<SavedPlaylist | null>;
+  /** Opens the Playlists page with this saved playlist expanded for editing. */
+  editPlaylist?(reference: PlaylistReference): void;
   changed(): void;
   status?(): void;
   message(message: string, error?: boolean): void;
@@ -47,7 +57,6 @@ export function createClassComposition(context: {
   const library = createClassLibrary(undefined, mediaLibrary);
   const links = createPlaylistLinks(context.hosted, library, mediaLibrary);
   let choices: PhaseChoices = { enabled: { walkIn: false, before: false, after: false, walkOut: false }, retained: {} };
-  const openPhases: Partial<Record<Phase, boolean>> = {};
   let routineId = '';
   let fingerprint = '';
   let busy = false;
@@ -58,10 +67,13 @@ export function createClassComposition(context: {
   let catalogLoaded = false;
   const inputs = new Map<Phase, HTMLInputElement>();
   const fields: HTMLFieldSetElement[] = [];
-  const gains: ReturnType<typeof gainSlider>[] = [];
+  const notices: HTMLElement[] = [];
+  const editLinks: HTMLButtonElement[] = [];
   const author = () => !context.hosted || ['owner', 'editor'].includes(getCloudRole() ?? '');
   const available = () => !disposed && !busy && !context.busy();
   const editable = () => available() && author() && !context.routine().locked && !context.routine().published && (context.editable?.() ?? true);
+  // Same as editable() minus the in-flight check, for use inside run().
+  const writable = () => !disposed && author() && !context.routine().locked && !context.routine().published && (context.editable?.() ?? true);
   const incomplete = () => phases.some(phase => choices.enabled[phase] && !context.routine().sequence?.[phase]);
   const sequence = () => { const routine = context.routine(); routine.schemaVersion = Math.max(routine.schemaVersion, 2) as 2 | 3; return routine.sequence ??= { crossfade: 2 }; };
   const changed = () => { fingerprint = JSON.stringify(context.routine().sequence); context.changed(); syncControls(); };
@@ -78,7 +90,7 @@ export function createClassComposition(context: {
     } catch (error) { if (!disposed) context.message(cloudErrorMessage(error), true); }
     finally { if (epoch === generation) { busy = false; controller = null; render(); context.status?.(); } }
   }
-  const refresh = () => run(async (signal, assert) => {
+  const refresh = (latest = false) => run(async (signal, assert) => {
     const local = await offline.listMusicPlaylists(); assert();
     const working = await offline.listPlaylistWorkingCopies(); assert();
     const cached = context.hosted ? await offline.listCachedMusicPlaylists() : []; assert();
@@ -97,6 +109,20 @@ export function createClassComposition(context: {
       if (copy.pendingCloud || !current || current.playlist.revision <= playlist.revision) add({ playlist, source, copy });
     }
     playlists = [...values.values()]; catalogLoaded = true;
+    // Walk-in/out are owned snapshots (contracts: never silently adopted), so the explicit
+    // Refresh is also where a linked draft playlist's newer saved order is brought in.
+    if (!latest || !writable()) return;
+    const result = await links.refresh(context.routine(), context.knownMedia?.() ?? {}, { signal }, assert); assert();
+    if (result.changed && writable()) {
+      const value = sequence();
+      for (const phase of ['walkIn', 'walkOut'] as const) { const next = result.routine.sequence?.[phase]; if (next && value[phase]) value[phase] = next; }
+      context.adoptMedia?.(result.media); changed();
+    }
+    if (result.updated.length || result.warnings.length) {
+      context.message([...(result.updated.length ? [t('playlistLinksUpdated', { names: result.updated.join(', ') })] : []),
+        ...result.warnings.map(value => t('playlistLinkUnavailable', { name: value.name, reason: cloudErrorMessage(value.error) }))].join('\n'),
+      !!result.warnings.length);
+    }
   });
   for (const phase of phases) {
     const input = element('input'); input.type = 'checkbox'; inputs.set(phase, input);
@@ -130,20 +156,9 @@ export function createClassComposition(context: {
     sequence()[phase] = adopted.value;
     context.adoptMedia?.(adopted.media); changed();
   }
-  async function importPlaylist(phase: 'walkIn' | 'walkOut') {
-    if (!editable() || !context.importPlaylist) return;
-    const routine = context.routine();
-    const limit = 100 - allRoutineTracks(routine).length + (routine.sequence?.[phase]?.tracks.length ?? 0);
-    const saved = await context.importPlaylist(limit);
-    if (!saved) return;
-    if (!editable() || context.routine() !== routine || !choices.enabled[phase]) {
-      context.message(t('playlistImportedNotSelected'), true); return;
-    }
-    await run((signal, assert) => adoptSaved(phase, saved, signal, assert));
-  }
   function render() {
     if (disposed) return;
-    fields.length = 0; gains.length = 0; beforeTracks.replaceChildren(); afterTracks.replaceChildren(); settings.replaceChildren();
+    fields.length = 0; notices.length = 0; editLinks.length = 0; beforeTracks.replaceChildren(); afterTracks.replaceChildren(); settings.replaceChildren();
     const fade = element('fieldset', 'phase-identity'); fields.push(fade);
     fade.append(field(t('crossfade'), numberInput(context.routine().sequence?.crossfade ?? 2, 0, 12, value => { if (editable()) { sequence().crossfade = value; changed(); } })));
     settings.append(fade);
@@ -152,16 +167,8 @@ export function createClassComposition(context: {
       const section = element('section', 'editor-section class-phase-config'); section.dataset.classPhase = phase;
       section.setAttribute('aria-label', t(labels[phase]));
       const body = element('fieldset'); fields.push(body);
-      if (phase === 'walkIn' || phase === 'walkOut') {
-        const disclosure = element('details', 'class-phase-disclosure');
-        // An already chosen playlist starts folded away so the sequence stays short on a phone.
-        disclosure.open = openPhases[phase] ?? !context.routine().sequence?.[phase];
-        disclosure.addEventListener('toggle', () => { openPhases[phase] = disclosure.open; });
-        const summary = element('summary');
-        summary.append(element('h2', '', t(labels[phase])));
-        disclosure.append(summary, body);
-        section.append(disclosure);
-      } else section.append(element('h2', '', t(labels[phase])), body);
+      // The phase content is now compact (picker + read-only song list), so no fold is needed.
+      section.append(element('h2', '', t(labels[phase])), body);
       if (phase === 'walkIn' || phase === 'walkOut') {
         const selected = context.routine().sequence?.[phase];
         const choice = selectInput('', [{ value: '', label: selected?.name ?? t('choosePhasePlaylist') },
@@ -170,18 +177,26 @@ export function createClassComposition(context: {
           const item = playlists[Number(value)]; if (item) void run((signal, assert) => adopt(phase, item, signal, assert));
         });
         choice.required = !selected; choice.setAttribute('aria-invalid', String(!selected));
-        body.append(field(t('selectMusicPlaylist'), choice), iconButton(t('refreshPlaylists'), RefreshCw, () => { void refresh(); }),
-          iconButton(t('manageMusicPlaylists'), ListMusic, () => { if (available()) context.managePlaylists(); }, true));
-        if (context.importPlaylist) body.append(iconButton(t('plexFromPlaylist'), ListMusic, () => { void importPlaylist(phase); }, true));
+        // Routines only chooses and shows the playlist; order and levels are edited on the Playlists page.
+        const reference = selected?.source;
+        const edit = iconButton(t(reference ? 'editPlaylistOrder' : 'manageMusicPlaylists'), reference ? ArrowUpDown : ListMusic, () => {
+          if (!available()) return;
+          if (reference && context.editPlaylist) context.editPlaylist(structuredClone(reference)); else context.managePlaylists();
+        });
+        editLinks.push(edit);
+        const row = element('div', 'phase-playlist-row');
+        row.append(field(t('selectMusicPlaylist'), choice), iconButton(t('refreshPlaylists'), RefreshCw, () => { void refresh(true); }), edit);
+        const notice = element('p', 'phase-shared-notice', t('sharedPhasePlaylist'));
+        notice.hidden = !sharesPhasePlaylist(context.routine().sequence); notices.push(notice);
+        body.append(row, notice);
         if (selected) {
           const list = element('ol', 'phase-track-list');
+          list.setAttribute('role', 'list'); list.setAttribute('aria-label', t('playlist'));
           for (const track of selected.tracks) {
-            const row = element('li'); row.append(element('span', 'phase-track-title', track.title));
-            const gain = gainSlider(t('trackGain'), () => track.gain ?? 1, value => {
-              if (editable() && context.routine().sequence?.[phase]?.tracks.includes(track)) { track.gain = value; changed(); }
-            }, editable);
-            gains.push(gain); row.append(gain.element);
-            list.append(row);
+            const item = element('li'); item.append(element('span', 'phase-track-title', track.title));
+            if (track.artist) item.append(element('span', 'muted phase-track-artist', track.artist));
+            item.append(element('span', 'muted phase-track-duration', formatTime(track.duration)));
+            list.append(item);
           }
           body.append(list);
         }
@@ -198,7 +213,9 @@ export function createClassComposition(context: {
     controls.hidden = !author() && !context.routine().sequence;
     for (const [phase, input] of inputs) { input.checked = choices.enabled[phase]; input.disabled = !editable(); }
     for (const fieldset of fields) fieldset.disabled = !editable();
-    for (const gain of gains) gain.sync();
+    const shared = sharesPhasePlaylist(context.routine().sequence);
+    for (const notice of notices) notice.hidden = !shared;
+    for (const link of editLinks) link.disabled = !available();
   }
   return { controls, beforeTracks, afterTracks,
     pending: incomplete, working: () => busy, hasUnsaved: incomplete,

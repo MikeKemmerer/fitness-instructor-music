@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowLeft, ArrowUp, Check, Copy, Download, Ellipsis, GripVertical, ListMusic,
-  LockKeyhole, Pause, Play, Plus, RefreshCw, Save, Send, Square, Star, Trash2, UnlockKeyhole, X } from 'lucide';
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronDown, Copy, Download, Ellipsis, GripVertical, ListPlus,
+  LockKeyhole, Pause, Play, Plus, RefreshCw, Save, Send, Square, Trash2, UnlockKeyhole, X } from 'lucide';
 import { newMusicPlaylist, validateMusicPlaylist, type CloudMusicPlaylist, type MusicPlaylist } from '../../shared/class-plan';
 import { newRoutine } from '../../shared/routine';
 import type { CloudRoutine } from '../../shared/cloud-contract';
@@ -17,7 +17,9 @@ import { createDraftProtection } from './draft-protection';
 import { createAudioLibraryPicker } from './audio-library-picker';
 import { createTrackReorder } from './track-reorder';
 import { formatTime, t } from './i18n';
-import { actionMenu, element, field, gainSlider, iconButton, setButtonIcon, transientText } from './ui';
+import { actionMenu, element, field, gainSlider, iconButton, selectInput, setButtonIcon, transientText } from './ui';
+import { plexImportIcon } from './plex-icon';
+import type { PlaylistReference } from './class-composition';
 
 interface PlaylistContext {
   hosted: boolean;
@@ -32,6 +34,29 @@ interface PlaylistContext {
 type Source = 'local' | 'household';
 interface Choice { playlist: MusicPlaylist; source: Source; copy?: offline.PlaylistWorkingCopy }
 interface Staged { envelope: CloudMusicPlaylist; source: Source; copy: offline.PlaylistWorkingCopy | null }
+type SortMode = 'name' | 'recent';
+type FilterMode = 'all' | Source;
+/** UI preference only (sort/filter of the playlist list); never holds tokens or content. */
+const VIEW_KEY = 'fitness-playlist-view';
+const collator = new Intl.Collator('en-US', { sensitivity: 'base', numeric: true });
+let editorCount = 0;
+function readView(): { sort: SortMode; filter: FilterMode } {
+  const result: { sort: SortMode; filter: FilterMode } = { sort: 'name', filter: 'all' };
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null');
+    if (stored && typeof stored === 'object') {
+      const value = stored as { sort?: unknown; filter?: unknown };
+      if (value.sort === 'name' || value.sort === 'recent') result.sort = value.sort;
+      if (value.filter === 'all' || value.filter === 'local' || value.filter === 'household') result.filter = value.filter;
+    }
+  } catch {}
+  return result;
+}
+export function sortPlaylistChoices<Value extends { playlist: { name: string }; copy?: { savedAt: number } }>(values: Value[], mode: SortMode): Value[] {
+  const byName = (left: Value, right: Value) => collator.compare(left.playlist.name, right.playlist.name);
+  // Only locally saved working copies carry a save time; playlists without one sort last, by name.
+  return [...values].sort(mode === 'recent' ? (left, right) => (right.copy?.savedAt ?? -1) - (left.copy?.savedAt ?? -1) || byName(left, right) : byName);
+}
 
 export function createPlaylistEditor(context: PlaylistContext) {
   const root = element('section', 'playlist-workspace');
@@ -74,7 +99,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     const code = error instanceof Error ? error.message : '';
     const message = t(code === 'playlist_conflict' ? 'playlistConflict' : code === 'playlist_unavailable' ? 'playlistUnavailable'
       : code === 'invalid_playlist' ? 'playlistInvalid' : 'cloudFailed') + (code.startsWith('playlist_') || code === 'invalid_playlist' ? '' : ` ${cloudErrorMessage(error)}`);
-    if (chooserDialog.open) chooserErrors.show(message); else context.message(message, true);
+    context.message(message, true);
   };
   function stopPreview() {
     if (ownedPreview && context.preview.getState().trackId === ownedPreview) context.preview.stop();
@@ -107,16 +132,15 @@ export function createPlaylistEditor(context: PlaylistContext) {
   const headingText = element('div', 'editor-heading-copy');
   const title = element('h1', '', t('playlists'));
   const metadata = element('p', 'draft-identity'); metadata.setAttribute('role', 'status');
-  headingText.append(title, metadata);
+  headingText.append(title);
   const headingActions = element('div', 'editor-heading-actions');
-  const openDifferent = iconButton(t('openDifferentPlaylist'), Download, openChooser, true);
-  const back = iconButton(t('returnToRoutine'), ArrowLeft, () => { if (available()) context.returnToRoutine(); }, true);
-  headingActions.append(back, openDifferent); heading.append(headingText, headingActions);
+  const back = iconButton(t('returnToRoutine'), ArrowLeft, () => { if (available()) context.returnToRoutine(); });
+  headingActions.append(back); heading.append(headingText, headingActions);
   const workspace = element('div', 'playlist-editor');
   const toolbar = element('div', 'action-row editor-actions');
   const status = element('span', 'playlist-save-status'); status.setAttribute('role', 'status');
   const more = actionMenu(t('moreActions'), Ellipsis);
-  const add = actionMenu(t('addTrack'), Plus, true);
+  const add = actionMenu(t('addTrack'), ListPlus);
   const name = element('input'); name.type = 'text'; name.maxLength = 160;
   name.addEventListener('input', () => { if (editable() && playlist) { playlist.name = name.value; changed(true); } });
   const nameField = field(t('playlistName'), name);
@@ -210,9 +234,6 @@ export function createPlaylistEditor(context: PlaylistContext) {
     });
   }, true);
   more.commands.append(duplicate, openDraft, lock, publish, removePlaylist);
-  toolbar.append(protection.element, status, saveButton, more.element);
-  workspace.append(toolbar, nameField, tracksHeading, total, rows, announcement, file);
-  const footer = element('footer', 'editor-footer');
   const close = iconButton(t('closePlaylist'), X, () => {
     if (!available() || !playlist) return;
     decide(t('closeRoutinePrompt', { name: playlist.name }), close, async (saving, transfer, assert) => {
@@ -221,96 +242,120 @@ export function createPlaylistEditor(context: PlaylistContext) {
       stopPreview(); dirty = false; observe(); playlist = null; assets = {}; envelope = null; copy = null; persisted = false;
       render(); await catalog(transfer, assert, false);
     });
-  }, true);
-  footer.append(close);
+  });
+  toolbar.append(protection.element, status, saveButton, more.element, close);
+  workspace.id = `playlist-editor-${++editorCount}`;
+  workspace.append(metadata, toolbar, nameField, tracksHeading, total, rows, announcement, file);
   const chooser = element('section', 'playlist-library');
   const search = element('input'); search.type = 'search'; search.setAttribute('aria-label', t('searchPlaylists')); search.placeholder = t('searchPlaylists');
   search.addEventListener('input', renderChoices);
-  const filters = element('div', 'library-toolbar');
-  const locations = new Set<Source>(author() ? ['local', 'household'] : ['household']);
-  const statuses = new Set<string>(author() ? ['draft', 'published'] : ['published']);
-  const favorites = new Set<string>();
-  const locationMenu = actionMenu(t('location'), ListMusic, true);
-  const statusMenu = actionMenu(t('statusFilter'), Check, true);
-  for (const value of (context.hosted && author() ? ['local', 'household'] : context.hosted ? ['household'] : ['local']) as Source[]) {
-    const input = element('input'); input.type = 'checkbox'; input.checked = locations.has(value);
-    input.addEventListener('change', () => { input.checked ? locations.add(value) : locations.delete(value); renderChoices(); });
-    locationMenu.commands.append(field(t(value === 'local' ? 'localFilter' : 'householdFilter'), input));
-  }
-  for (const value of (author() ? ['draft', 'published'] : ['published'])) {
-    const input = element('input'); input.type = 'checkbox'; input.checked = true;
-    input.addEventListener('change', () => { input.checked ? statuses.add(value) : statuses.delete(value); renderChoices(); });
-    statusMenu.commands.append(field(t(value === 'draft' ? 'cloudDrafts' : 'cloudPublications'), input));
-  }
-  const favoritesOnly = element('input'); favoritesOnly.type = 'checkbox'; favoritesOnly.addEventListener('change', renderChoices);
+  const filters = element('div', 'library-toolbar playlist-list-toolbar');
+  const view = readView();
+  const keepView = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch {} };
+  // Native selects keep focus on the control after a change, as the sort guidance asks.
+  const sortSelect = selectInput<SortMode>(view.sort, [{ value: 'name', label: t('sortByName') }, { value: 'recent', label: t('sortByRecent') }],
+    value => { view.sort = value; keepView(); renderChoices(); });
+  sortSelect.title = t('sortPlaylists'); sortSelect.setAttribute('aria-label', t('sortPlaylists'));
+  const filterSelect = selectInput<FilterMode>(view.filter, [{ value: 'all', label: t('allPlaylists') },
+    { value: 'household', label: t('householdFilter') }, { value: 'local', label: t('localFilter') }],
+  value => { view.filter = value; keepView(); renderChoices(); });
+  filterSelect.title = t('filterPlaylists'); filterSelect.setAttribute('aria-label', t('filterPlaylists'));
+  // Only hosted authors have both Cloud and local playlists to choose between.
+  const filtering = () => context.hosted && author();
   const refresh = iconButton(t('refreshPlaylists'), RefreshCw, () => { void run(async (transfer, assert) => {
     if (context.hosted && navigator.onLine !== false) { await refreshCloudSession(); assert(); }
     await syncQueue(transfer, assert); await catalog(transfer, assert);
-  }); }, true);
+  }); });
   const newButton = iconButton(t('newPlaylist'), Plus, () => {
     if (!available() || !author() || playlist) return;
     playlist = newMusicPlaylist(); playlist.name = t('newPlaylist'); source = context.hosted ? 'household' : 'local';
     assets = {}; copy = null; envelope = null; persisted = false; dirty = true; generation++; observe(); render(); name.focus();
-  }, true);
-  const fromPlex = iconButton(t('plexFromPlaylist'), ListMusic, () => { void importPlex(); }, true);
-  filters.append(locationMenu.element, statusMenu.element, field(t('favoritesOnly'), favoritesOnly), refresh, newButton, fromPlex);
+  });
+  const fromPlex = iconButton(t('importFromPlex'), Download, () => { void importPlex(); });
+  // Third-party mark keeps its real colour; the arrow beside it says "import".
+  if (typeof document.createElementNS === 'function') { fromPlex.querySelector('svg')?.remove(); fromPlex.insertBefore(plexImportIcon(), fromPlex.firstChild); }
+  fromPlex.classList.add('plex-import-button');
+  filters.append(search, refresh, fromPlex, newButton, sortSelect, filterSelect);
   const choiceRows = element('div', 'playlist-library-rows');
-  chooser.append(search, filters, choiceRows);
-  const chooserHome = element('div'); chooserHome.append(chooser);
-  const chooserDialog = element('dialog', 'library-dialog chooser-dialog playlist-chooser'); chooserDialog.setAttribute('aria-label', t('openPlaylistDialog'));
-  const chooserHeading = element('div', 'chooser-heading');
-  const chooserClose = iconButton(t('closePlaylistChooser'), X, () => dismissChooser());
-  chooserHeading.append(element('h2', '', t('openPlaylistDialog')), chooserClose);
-  const chooserFeedback = element('p', 'muted');
-  const chooserErrors = transientText(chooserFeedback);
-  chooserDialog.append(chooserHeading, chooserFeedback);
-  chooserDialog.addEventListener('cancel', event => { event.preventDefault(); dismissChooser(); });
-  chooserDialog.addEventListener('click', event => { if (event.target === chooserDialog) dismissChooser(); });
-  function openChooser() {
-    if (!available() || !playlist || chooserDialog.open) return;
-    chooserDialog.append(chooser); chooser.hidden = false;
-    document.documentElement.classList.add('routine-chooser-open'); chooserDialog.showModal(); search.focus(); renderChoices();
-  }
-  function dismissChooser(accepted = false) {
-    if ((!available() && !accepted) || !chooserDialog.open) return;
-    chooserDialog.close(); document.documentElement.classList.remove('routine-chooser-open');
-    chooserHome.append(chooser); chooser.hidden = !!playlist;
-    if (!disposed && context.visible()) openDifferent.focus({ preventScroll: true });
-  }
-  function key(value: Choice) { return `${value.source}:${value.playlist.id}:${value.playlist.published}:${value.playlist.revision}`; }
+  chooser.append(filters, choiceRows);
+  const toggles: HTMLButtonElement[] = [];
+  let currentToggle: HTMLButtonElement | null = null;
+  let currentName: HTMLElement | null = null;
+  // The open playlist folds away without being closed; a different playlist always opens expanded.
+  let collapsedId: string | null = null;
+  const collapsed = () => !!playlist && collapsedId === playlist.id;
   function isCurrent(value: Choice) {
-    return !!playlist && value.source === source && value.playlist.id === playlist.id
-      && value.playlist.published === playlist.published && value.playlist.revision === playlist.revision;
+    return !!playlist && value.source === source && value.playlist.id === playlist.id && value.playlist.published === playlist.published
+      && (!playlist.published || value.playlist.revision === playlist.revision);
+  }
+  function labelToggle(toggle: HTMLElement, label: string) {
+    const text = t('openRoutine', { name: label });
+    if (toggle.title !== text) { toggle.title = text; toggle.setAttribute('aria-label', text); }
+  }
+  function syncExpanded() {
+    workspace.hidden = !playlist || collapsed();
+    currentToggle?.setAttribute('aria-expanded', String(!!playlist && !collapsed()));
+  }
+  function openChoice(value: Choice, trigger: HTMLElement, reveal = false) {
+    if (!available()) return;
+    const action = async (saving: boolean, transfer: CloudTransfer, assert: () => void) => {
+      const staged = await stage(value, transfer, assert);
+      if (saving) await save(transfer, assert);
+      await remember(staged); assert();
+      if (playlist) { dirty = false; observe(); }
+      accept(staged);
+    };
+    if (dirty && playlist) decide(t('playlistSwitchPrompt', { name: playlist.name }), trigger, action);
+    else void run((transfer, assert) => action(false, transfer, assert)).then(() => {
+      if (!reveal || disposed || !playlist || !currentToggle || !isCurrent(value)) return;
+      currentToggle.focus({ preventScroll: true }); currentToggle.scrollIntoView({ block: 'nearest' });
+    });
   }
   function renderChoices() {
-    choiceRows.replaceChildren();
-    for (const value of choices) {
-      if (!locations.has(value.source) || !statuses.has(value.playlist.published ? 'published' : 'draft')
-        || (favoritesOnly.checked && !favorites.has(key(value)))
-        || !value.playlist.name.toLocaleLowerCase('en-US').includes(search.value.trim().toLocaleLowerCase('en-US'))) continue;
+    const focused = document.activeElement as HTMLElement | null;
+    const keepEditorFocus = !!focused && focused !== workspace && workspace.contains(focused);
+    const focusedRow = focused && toggles.includes(focused as HTMLButtonElement) ? focused.dataset.rowKey : undefined;
+    choiceRows.replaceChildren(); toggles.length = 0; currentToggle = null; currentName = null;
+    const query = search.value.trim().toLocaleLowerCase('en-US');
+    const visible: Array<Choice | null> = sortPlaylistChoices(choices.filter(value =>
+      (!filtering() || view.filter === 'all' || value.source === view.filter)
+      && value.playlist.name.toLocaleLowerCase('en-US').includes(query)), view.sort);
+    // A new, duplicated or restored playlist is not in the catalog yet but still needs its editor row.
+    if (playlist && !visible.some(value => value && isCurrent(value))) visible.unshift(null);
+    for (const [index, value] of visible.entries()) {
+      const current = value ? isCurrent(value) : true;
+      const label = value?.playlist.name ?? (playlist?.name || t('newPlaylist'));
       const row = element('div', 'playlist-library-row');
-      const text = element('div', 'playlist-library-info');
-      text.append(element('strong', '', value.playlist.name), element('span', 'muted',
-        `${t(value.source === 'local' ? 'localFilter' : 'householdFilter')} / ${t(value.playlist.published ? 'exportPublished' : 'draft')}${value.copy?.pendingCloud ? ` / ${t('savedPending')}` : ''}`));
-      if (isCurrent(value)) { row.setAttribute('aria-current', 'true'); text.append(element('span', 'muted', t('currentPlaylist'))); }
-      const favorite = iconButton(t('favorite', { name: value.playlist.name }), Star, () => {
-        favorites.has(key(value)) ? favorites.delete(key(value)) : favorites.add(key(value)); renderChoices();
-      }); favorite.setAttribute('aria-pressed', String(favorites.has(key(value))));
-      const open = iconButton(t('openRoutine', { name: value.playlist.name }), Download, () => {
-        if (!available() || isCurrent(value)) return;
-        const action = async (saving: boolean, transfer: CloudTransfer, assert: () => void) => {
-          const staged = await stage(value, transfer, assert);
-          if (saving) await save(transfer, assert);
-          await remember(staged); assert();
-          if (playlist) { dirty = false; observe(); }
-          accept(staged); dismissChooser(true);
-        };
-        if (dirty && playlist) decide(t('playlistSwitchPrompt', { name: playlist.name }), open, action);
-        else void run((transfer, assert) => action(false, transfer, assert));
-      }); open.disabled = !available() || isCurrent(value);
-      open.dataset.current = String(isCurrent(value)); row.append(text, favorite, open); choiceRows.append(row);
+      const toggle = element('button', 'playlist-row-toggle'); toggle.type = 'button';
+      toggle.dataset.rowKey = current ? 'current' : `${value!.source}:${value!.playlist.id}:${value!.playlist.published}`;
+      const nameNode = element('strong', 'playlist-row-name', label);
+      const location = value?.source ?? source; const published = value?.playlist.published ?? !!playlist?.published;
+      const meta = element('span', 'muted playlist-row-meta', [t(location === 'local' ? 'localFilter' : 'householdFilter'),
+        t(published ? 'exportPublished' : 'draft'), ...(value?.copy?.pendingCloud ? [t('savedPending')] : [])].join(' / '));
+      meta.id = `${workspace.id}-meta-${index}`;
+      toggle.append(nameNode, meta); setButtonIcon(toggle, ChevronDown);
+      labelToggle(toggle, label); toggle.setAttribute('aria-describedby', meta.id);
+      toggle.setAttribute('aria-expanded', String(current && !collapsed()));
+      toggle.addEventListener('click', () => {
+        if (!available()) return;
+        if (value ? isCurrent(value) : !!playlist) {
+          collapsedId = collapsed() ? null : playlist!.id; syncExpanded(); return;
+        }
+        if (value) openChoice(value, toggle);
+      });
+      toggles.push(toggle); row.append(toggle);
+      if (current) {
+        row.setAttribute('aria-current', 'true'); toggle.setAttribute('aria-controls', workspace.id);
+        currentToggle = toggle; currentName = nameNode; row.append(workspace);
+      }
+      choiceRows.append(row);
     }
-    if (!choiceRows.children.length) choiceRows.append(element('p', 'muted', t('noPlaylistMatches')));
+    if (!visible.length) choiceRows.append(element('p', 'muted', t('noPlaylistMatches')));
+    if (!currentToggle) root.append(workspace);
+    syncExpanded();
+    // Re-parenting the editor drops focus in a real DOM, so put it back where the user was.
+    if (keepEditorFocus && document.activeElement !== focused && workspace.contains(focused!)) focused!.focus({ preventScroll: true });
+    else if (focusedRow) (toggles.find(toggle => toggle.dataset.rowKey === focusedRow) ?? currentToggle)?.focus({ preventScroll: true });
   }
   async function catalog(transfer: CloudTransfer, assert: () => void, remote = true) {
     const request = ++catalogGeneration;
@@ -391,7 +436,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
       if (blob) await offline.saveTrackFadeProfile(id, blob, profile);
     },
     importError: cloudErrorMessage,
-    restoreFocus: () => { if (!disposed && context.visible()) (playlist ? openDifferent : fromPlex).focus({ preventScroll: true }); },
+    restoreFocus: () => { if (!disposed && context.visible()) (currentToggle ?? fromPlex).focus({ preventScroll: true }); },
     closed: () => {
       const complete = finishImport; finishImport = null; importing = false; importTarget = null;
       complete?.(null); if (!disposed) sync();
@@ -466,7 +511,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     if (dirty) { context.message(t('playlistImportSaveFirst'), true); return Promise.resolve(null); }
     importLimit = Math.min(100, limit);
     if (importLimit < 1) { context.message(t('tooManyTracks'), true); return Promise.resolve(null); }
-    dismissChooser(true); importing = true; importTarget = null;
+    importing = true; importTarget = null;
     const result = new Promise<SavedPlaylist | null>(resolve => { finishImport = resolve; });
     plex.openPlaylists(); sync(); return result;
   }
@@ -485,7 +530,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     const finish = (saving: boolean) => { if (available()) void run(async (transfer, assert) => {
       try { await action(saving, transfer, assert); dismiss(false); }
       catch (error) { errors.show(error instanceof Error && error.message === 'playlist_unavailable' ? t('playlistUnavailable') : cloudErrorMessage(error)); }
-    }).then(() => { if (!dialog && context.visible()) (playlist ? openDifferent : newButton).focus({ preventScroll: true }); }); };
+    }).then(() => { if (!dialog && context.visible()) (currentToggle ?? newButton).focus({ preventScroll: true }); }); };
     const saveChoice = iconButton(t('saveChanges'), Save, () => finish(true), true); saveChoice.disabled = !editable() || !!validateMusicPlaylist(playlist!).length;
     modal.append(element('h2', '', prompt), feedback, saveChoice,
       iconButton(t('discard'), Trash2, () => finish(false), true), iconButton(t('cancel'), X, () => { if (available()) dismiss(); }, true));
@@ -649,9 +694,14 @@ export function createPlaylistEditor(context: PlaylistContext) {
   }
   recovery.addEventListener('toggle', () => { if (recovery.open) void refreshRecovery(); });
   recovery.append(iconButton(t('refreshRecoveries'), RefreshCw, () => { void refreshRecovery(); }), recoveryRows);
-  root.append(heading, recovery, chooserHome, workspace, footer, chooserDialog);
+  root.append(heading, recovery, chooser, workspace);
   function renderMetadata() {
-    title.textContent = playlist?.name || t('playlists'); metadata.replaceChildren();
+    metadata.replaceChildren();
+    if (playlist && currentToggle && currentName) {
+      const label = playlist.name || t('newPlaylist');
+      if (currentName.textContent !== label) currentName.textContent = label;
+      labelToggle(currentToggle, label);
+    }
     if (playlist) {
       for (const value of [t('lastSaved', { time: copy ? new Date(copy.savedAt).toLocaleString('en-US') : t('unknownValue') }),
         t('revisionValue', { revision: !persisted ? t('unknownValue') : source === 'household' && copy ? copy.cloudBaseRevision ?? t('unknownValue') : playlist.revision }), t(playlist.published ? 'exportPublished' : 'draft'),
@@ -664,9 +714,9 @@ export function createPlaylistEditor(context: PlaylistContext) {
   }
   function sync() {
     if (disposed) return;
-    const active = !!playlist; workspace.hidden = footer.hidden = metadata.hidden = !active;
-    chooser.hidden = active && !chooserDialog.open; openDifferent.hidden = !active; openDifferent.disabled = !available();
-    back.hidden = !returnVisible; back.disabled = !available(); close.disabled = !available(); chooserClose.disabled = !available();
+    const active = !!playlist; workspace.hidden = !active || collapsed(); metadata.hidden = !active;
+    filterSelect.hidden = !filtering();
+    back.hidden = !returnVisible; back.disabled = !available(); close.disabled = !available();
     newButton.hidden = active || !author(); newButton.disabled = !available(); refresh.disabled = !available(); search.disabled = !available();
     fromPlex.hidden = !author(); fromPlex.disabled = !available();
     name.disabled = !editable(); file.disabled = importAudio.disabled = !editable();
@@ -687,7 +737,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     picker.sync(); protection.sync(); reorder?.sync(); for (const update of rowSync) update();
     recovery.hidden = !author(); const allowed = available() && author();
     if (allowed && !recoveryAllowed && recovery.open) void refreshRecovery(); recoveryAllowed = allowed;
-    for (const button of choiceRows.querySelectorAll<HTMLButtonElement>('button')) button.disabled = !available() || button.dataset.current === 'true';
+    for (const toggle of toggles) toggle.disabled = !available();
     if (!initialized && context.visible() && available()) queueMicrotask(() => { if (!initialized && context.visible() && available()) void initialize(); });
   }
   function render() { name.value = playlist?.name ?? ''; renderRows(); renderChoices(); }
@@ -728,8 +778,22 @@ export function createPlaylistEditor(context: PlaylistContext) {
     currentMedia: (): CloudMusicPlaylist[] => playlist && !disposed ? [currentEnvelope()] : [],
     hasUnsaved: () => dirty, working: () => busy || importing,
     enter(fromRoutine = false) { returnVisible = fromRoutine || returnVisible; sync(); if (!initialized && available()) void initialize(); },
-    leave() { controller?.abort(); stopPreview(); reorder?.cancel(); picker.leave(); plex.leave(); add.close(); more.close(); dismissChooser(true); },
+    leave() { controller?.abort(); stopPreview(); reorder?.cancel(); picker.leave(); plex.leave(); add.close(); more.close(); },
     initialize,
+    /** Shows this saved playlist expanded for editing (used by the Routines walk-in/out edit link). */
+    async openPlaylist(reference: PlaylistReference) {
+      await initialize();
+      if (disposed) return;
+      const same = (value: MusicPlaylist) => value.id === reference.id && value.published === reference.published
+        && (!reference.published || value.revision === reference.revision);
+      if (playlist && same(playlist) && (!reference.location || reference.location === source)) {
+        collapsedId = null; syncExpanded();
+        currentToggle?.focus({ preventScroll: true }); currentToggle?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      const value = choices.find(entry => same(entry.playlist) && (!reference.location || entry.source === reference.location));
+      if (value) openChoice(value, search, true); else context.message(t('playlistUnavailable'), true);
+    },
     async syncPending(transfer: CloudTransfer = {}) {
       if (!online() || !author()) return;
       await run(async (activeTransfer, assert) => {
@@ -739,9 +803,8 @@ export function createPlaylistEditor(context: PlaylistContext) {
     },
     dispose() {
       disposed = true; generation++; catalogGeneration++; recoveryGeneration++; controller?.abort(); stopPreview(); reorder?.cancel();
-      unsubscribePreview(); picker.dispose(); plex.dispose(); protection.dispose(); more.dispose(); add.dispose(); locationMenu.dispose(); statusMenu.dispose();
-      chooserErrors.dispose();
-      dialogDispose?.(); if (chooserDialog.open) chooserDialog.close(); document.documentElement.classList.remove('routine-chooser-open'); favorites.clear();
+      unsubscribePreview(); picker.dispose(); plex.dispose(); protection.dispose(); more.dispose(); add.dispose();
+      dialogDispose?.();
     },
   };
 }
