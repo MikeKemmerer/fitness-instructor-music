@@ -1047,7 +1047,7 @@ const localPublish = iconButton(t('localPublish'), Send, () => { void runEditor(
 const deleteSelectedLocalRoutine = () => { void runEditor(async () => {
   if (cloudSelection || !canEdit() || draft.locked) throw new Error('routine_locked');
   if (persistedRevision === null) throw new Error(t('saveRoutineFirst'));
-  if (!confirm(t('confirmLibraryAction', { action: t('libraryDelete', { name: draft.name }) }))) return;
+  if (!confirm(t('cloudConfirmDelete', { name: draft.name }))) return;
   const source = draft;
   if (workingCopy) {
     const attempt = workingCopy.cloudAttempt;
@@ -1412,7 +1412,7 @@ async function deleteChooserRoutine(value: CloudRoutineSummary, source: 'local' 
       }
     } else if (!copy && (!local || local.revision !== value.revision)) throw new Error('routine_conflict');
     if (local?.locked || local?.published) throw new Error('routine_locked');
-    if (!confirm(t('confirmLibraryAction', { action: t('libraryDelete', { name: value.name }) }))) return;
+    if (!confirm(t('cloudConfirmDelete', { name: value.name }))) return;
     assert();
     if (head) {
       const deleted = await cloudLibrary.command(head, 'delete', false, transfer); assert();

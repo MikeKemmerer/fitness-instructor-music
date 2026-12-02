@@ -72,11 +72,12 @@ export class CloudRoutines extends CloudDocuments<CloudRoutine, Routine> {
         ...(pointer.savedAt !== undefined ? { savedAt: pointer.savedAt } : {}) });
     }
 
-    async cueSets(headers: Headers, input: unknown) {
-      await this.auth.authenticate(headers, false, true);
-      return routineCuePage(input, () => this.discover(), async id => this.snapshot((await this.storedHead(id)).value.draft));
-    }
     return { routines };
+  }
+
+  async cueSets(headers: Headers, input: unknown) {
+    await this.auth.authenticate(headers, false, true);
+    return routineCuePage(input, () => this.discover(), async id => this.snapshot((await this.storedHead(id)).value.draft));
   }
 
   copy(body: CloudRoutine): CloudRoutine {

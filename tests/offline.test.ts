@@ -4431,6 +4431,14 @@ describe('bounded file import', () => {
     expect(stores.tracks.size).toBe(1);
   });
 
+  it('uses the decoded source timeline rather than a container estimate when native audio needs conversion', async () => {
+    browserAudio(2.03, 2);
+    conversion.mockResolvedValueOnce({ blob: mockM4aContainer(2, 2), duration: 2 });
+    const track = await storeTrack(new File(['synthetic codec fixture'], 'synthetic.aiff', { type: 'audio/aiff' }));
+    expect(track.duration).toBe(2);
+    expect((await getTrackBlob(track.id))!.type).toBe('audio/mp4');
+  });
+
   it.each([0, -1, NaN, Infinity, 361])('rejects invalid converter duration %s before storage', async duration => {
     conversion.mockResolvedValueOnce({ blob: mockM4aContainer(), duration });
     await expect(storeTrack(opusFile())).rejects.toThrow('audio_duration_limit');

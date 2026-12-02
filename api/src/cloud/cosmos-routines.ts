@@ -89,11 +89,12 @@ export class CosmosRoutines extends CloudDocumentsCosmos<CloudRoutine, Routine, 
       track.cues = track.cues.map(cue => ({ ...cue, id: randomUUID() }));
     }
 
-    async cueSets(headers: Headers, input: unknown) {
-      await this.auth.authenticate(headers, false, true);
-      return routineCuePage(input, () => this.discover(), async id => this.snapshot(id, (await this.storedDocument(id)).value.draft));
-    }
     return { routine: { ...routine, id: randomUUID(), revision: 1, locked: false, published: false }, media };
+  }
+
+  async cueSets(headers: Headers, input: unknown) {
+    await this.auth.authenticate(headers, false, true);
+    return routineCuePage(input, () => this.discover(), async id => this.snapshot(id, (await this.storedDocument(id)).value.draft));
   }
 
   assetIds(body: CloudRoutine): string[] {

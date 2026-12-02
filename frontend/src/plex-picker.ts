@@ -498,7 +498,8 @@ export function createPlexPicker(context: {
             tracks.push(track);
           } catch (reason) {
             current(); if (signal.aborted) throw reason;
-            failures.push(`${item.title}: ${reason instanceof Error && reason.message.startsWith('plex_') ? plexErrorMessage(reason) : reason instanceof Error ? reason.message : String(reason)}`);
+            failures.push(`${item.title}: ${reason instanceof Error && reason.message.startsWith('plex_') ? plexErrorMessage(reason)
+              : context.importError ? context.importError(reason) : reason instanceof Error ? reason.message : String(reason)}`);
           }
         }
         if (playlist && context.requireCompletePlaylist && failures.length) {

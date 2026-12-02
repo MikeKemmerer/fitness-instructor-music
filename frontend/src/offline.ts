@@ -1181,7 +1181,12 @@ export async function listDeletedRoutines(): Promise<Array<{ routine: Routine; r
 
 export async function restoreRoutine(id: string, expectedDeletedRevision: number, cloud?: CloudRoutine): Promise<void> {
   const session = captureMutationSession();
-  if (cloud) checkRoutine(cloud.routine);
+  if (!Number.isSafeInteger(expectedDeletedRevision) || expectedDeletedRevision < 1
+    || expectedDeletedRevision >= Number.MAX_SAFE_INTEGER) throw new Error('routine_conflict');
+  if (cloud) {
+    checkedWorkingEnvelope(cloud);
+    if (cloud.routine.published) throw new Error('routine_conflict');
+  }
   await mutate(session, ['routines', 'routineHistory', 'routineWorkingCopies', 'meta'], async transaction => {
     const meta = transaction.objectStore('meta');
     const deleted = await meta.get(deletedKey('routine', id));
@@ -2603,12 +2608,10 @@ function canonicalAudioType(file: File, header: Uint8Array, container?: Containe
 }
 
 async function decodeNative(
-  file: File, session: MutationSession | undefined, expectedDuration?: number, onMetadata?: (duration: number) => void,
-  expectedChannels?: number,
+  file: File, session: MutationSession | undefined, expectedDuration?: number, expectedChannels?: number,
 ): Promise<number> {
   const metadataDuration = await probeDuration(file);
   session?.assert();
-  onMetadata?.(metadataDuration);
   if (expectedDuration !== undefined && Math.abs(metadataDuration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
     throw new Error('audio_duration_mismatch');
   }
@@ -2717,7 +2720,7 @@ async function convertTrack(
     if (expectedChannels !== undefined && container.channels !== expectedChannels) throw new Error('audio_channel_mismatch');
     assertActive();
     const output = new File([converted.blob], `converted${AAC_IMPORT.extension}`, { type: AAC_IMPORT.contentType });
-    const decodedDuration = await decodeNative(output, session, converted.duration, undefined, container.channels);
+    const decodedDuration = await decodeNative(output, session, converted.duration, container.channels);
     assertActive();
     if (expectedDuration !== undefined && Math.abs(decodedDuration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
       throw new Error('audio_duration_mismatch');
@@ -2777,7 +2780,8 @@ async function prepareTrack(
     let sourceDuration: number | undefined;
     let unstorable = false;
     try {
-      duration = await decodeNative(file, session, undefined, value => { sourceDuration = value; }, channels);
+      duration = await decodeNative(file, session, undefined, channels);
+      sourceDuration = duration;
       const nativeType = canonicalAudioType(file, header, container);
       // Formats the cloud can't store (AIFF, WMA, ...) are converted to M4A on import, like Opus.
       unstorable = !preserveBytes && !CLOUD_STORABLE_TYPES.has(nativeType);

@@ -11,6 +11,8 @@
   decoded duration rather than comparing it against a catalog/container estimate.
   Converted AAC permits at most two AAC frames plus one sample of native decoder
   priming/padding; the source/converter comparison retains its tighter bound.
+  That source comparison uses a decoded source or a verified Opus granule timeline,
+  never an HTML media element's estimated container duration.
   Byte, channel, decoded-memory and overall duration limits remain enforced.
 - Routine draft identity is its ID, not its storage location. A cloud head and
   device working copy share one chooser row; pending device edits remain visible.
