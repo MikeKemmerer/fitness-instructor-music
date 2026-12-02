@@ -154,6 +154,7 @@ import {
   getActivePlaylistSelection, setActivePlaylistSelection, clearActivePlaylistSelection,
   listMusicPlaylistPublications, listCachedMusicPlaylists, type PlaylistWorkingCopy,
   inspectLocalAudioReferences, listPlaylistCatalog,
+  listDeletedRoutines, restoreRoutine, hideCloudRoutine,
 } from '../frontend/src/offline';
 
 beforeEach(() => {
@@ -1936,6 +1937,33 @@ describe('cached cloud routine chooser', () => {
 });
 
 describe('final review exact local selection', () => {
+  it('restores a previously tombstoned local routine with CAS and a fresh revision', async () => {
+    const saved = await saveRoutine(newRoutine(), null);
+    await deleteRoutine(saved.id, saved.revision);
+    expect(await listRoutines()).toEqual([]);
+    expect(await listDeletedRoutines()).toMatchObject([{ routine: { id: saved.id }, revision: saved.revision + 1, cloud: false }]);
+    await expect(restoreRoutine(saved.id, saved.revision)).rejects.toThrow('routine_conflict');
+    await restoreRoutine(saved.id, saved.revision + 1);
+    expect(await getRoutine(saved.id)).toMatchObject({ name: saved.name, revision: saved.revision + 2 });
+    expect(await listDeletedRoutines()).toEqual([]);
+    expect(await getRoutine(saved.id, saved.revision, false)).toMatchObject({ name: saved.name });
+  });
+
+  it('hides cloud mirrors and preserves pending local choreography through restore', async () => {
+    const routine = { ...newRoutine(), revision: 4, name: 'Pending choreography' };
+    const copy = await saveRoutineWorkingCopy({ routine, media: {} },
+      { expectedLocalVersion: null, cloud: true, cloudBaseRevision: 4 });
+    await cacheCloudRoutine({ ...routine, name: 'Cloud version' });
+    await hideCloudRoutine(routine.id, 5);
+    expect(await listCloudRoutines()).toEqual([]);
+    expect(await listRoutineWorkingCopies()).toEqual([]);
+    expect(await getRoutineWorkingCopy(routine.id)).toBeNull();
+    expect(stores.meta.has(`routine-trash-copy:${routine.id}`)).toBe(true);
+    await restoreRoutine(routine.id, 5, { routine: { ...routine, revision: 6, name: 'Cloud version' }, media: {} });
+    expect(await getRoutineWorkingCopy(routine.id)).toMatchObject({ localVersion: copy.localVersion + 1, cloudBaseRevision: 6,
+      pendingCloud: true, envelope: { routine: { name: 'Pending choreography', revision: 6 } } });
+  });
+
   async function publication() {
     const saved = await saveRoutine(await createDemoRoutine(), null);
     const published = await publishRoutine(saved.id, saved.revision);

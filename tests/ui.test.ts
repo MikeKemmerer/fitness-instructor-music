@@ -129,6 +129,9 @@ describe('cue time text', () => {
 });
 
 const mocks = vi.hoisted(() => ({
+  MAX_TRACK_BYTES: 128 * 1024 * 1024, getTrackInfo: vi.fn(async () => undefined), saveTrackAnalysis: vi.fn(async () => undefined),
+  listLocalSongCueSets: vi.fn(async () => []), hideCloudRoutine: vi.fn(async () => undefined),
+  listDeletedRoutines: vi.fn(async () => []), restoreRoutine: vi.fn(async () => undefined),
   plexContexts: [] as Array<Parameters<typeof import('../frontend/src/plex-picker').createPlexPicker>[0]>,
   getRoutineWorkingCopy: vi.fn(), listRoutineWorkingCopies: vi.fn(async (): Promise<RoutineWorkingCopy[]> => []), saveRoutineWorkingCopy: vi.fn(), acknowledgeRoutineWorkingCopy: vi.fn(), clearActiveRoutine: vi.fn(),
   recordRoutineSyncAttempt: vi.fn(), reconcileRoutineWorkingCopy: vi.fn<(envelope: CloudRoutine) => Promise<RoutineWorkingCopy | null>>(async () => null), deleteRoutineWorkingCopy: vi.fn(),

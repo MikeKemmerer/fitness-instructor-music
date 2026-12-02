@@ -110,6 +110,10 @@ svg { flex: none; }
 .library-dialog::backdrop { background: rgb(0 0 0 / .5); }
 .import-name-dialog:modal, .import-name-dialog::backdrop { overscroll-behavior: contain; }
 .import-name-dialog::backdrop { overflow: hidden; }
+.song-cue-dialog:modal, .routine-trash-dialog:modal,
+.song-cue-dialog::backdrop, .routine-trash-dialog::backdrop { overscroll-behavior: contain; }
+.song-cue-dialog::backdrop, .routine-trash-dialog::backdrop { overflow: hidden; }
+.song-cue-dialog > *, .routine-trash-dialog > * { margin-block-end: var(--space-4); }
 .import-name-actions { gap: var(--space-4); }
 .import-name-actions > .danger { margin-inline-start: auto; }
 .library-dialog > * { margin-block-end: 18px; }

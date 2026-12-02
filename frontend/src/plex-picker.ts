@@ -33,6 +33,7 @@ export function createPlexPicker(context: {
   store(file: File, signal: AbortSignal): Promise<Track>;
   added(tracks: Track[], failures: string[], playlist: string | undefined, signal: AbortSignal): void | Promise<void>;
   beforePlaylistImport?(name: string, signal: AbortSignal): Promise<string | null>;
+  beforeAdd?(tracks: Track[], signal: AbortSignal): Promise<boolean>;
   playlistsOnly?: boolean;
   requireCompletePlaylist?: boolean;
   closed?(): void;
@@ -506,6 +507,8 @@ export function createPlexPicker(context: {
         }
         current();
         if (signal.aborted) return;
+        if (context.beforeAdd && !await context.beforeAdd(tracks, signal)) return;
+        current();
         await context.added(tracks, failures, playlist, signal);
         selected.clear();
         setTimeout(() => dismiss?.(), 0);

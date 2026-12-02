@@ -241,8 +241,16 @@ describe('Cosmos-backed routines/playlists/classes through the real CloudApi HTT
     const published = await api.routines.mutate(atRevision(headers, 3), created.routine.id, 'publish');
     expect(published.routine.published).toBe(true);
     expect((await api.routines.get(headers, created.routine.id, true)).routine.revision).toBe(published.routine.revision);
-    await api.routines.mutate(atRevision(headers, published.routine.revision), created.routine.id, 'delete');
+    const deleted = await api.routines.mutate(atRevision(headers, published.routine.revision), created.routine.id, 'delete');
     await expect(api.routines.get(headers, created.routine.id, false)).rejects.toMatchObject({ status: 404 });
+    expect((await api.routines.list(headers, false, true)).routines).toMatchObject([{ id: created.routine.id }]);
+    await expect(api.routines.mutate(atRevision(headers, published.routine.revision), created.routine.id, 'restore')).rejects.toMatchObject({ status: 412 });
+    const restored = await api.routines.mutate(atRevision(headers, deleted.routine.revision), created.routine.id, 'restore');
+    expect(restored.routine.tracks).toEqual(created.routine.tracks);
+    expect((await api.routines.list(headers, false, true)).routines).toEqual([]);
+    expect((await api.routines.get(headers, created.routine.id, true)).routine.revision).toBe(published.routine.revision);
+    const cues = await api.routines.cueSets(headers, { hashes: [asset.sha256] });
+    expect(cues.sets).toMatchObject([{ routineId: created.routine.id, cues: [{ note: 'note' }] }]);
     void unlocked;
   });
 

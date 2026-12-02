@@ -14,6 +14,9 @@ import type { RoutineWorkingCopy } from '../frontend/src/offline';
 import { sameSavedContent } from '../frontend/src/routine-save';
 
 const appMocks = vi.hoisted(() => ({
+  MAX_TRACK_BYTES: 128 * 1024 * 1024, getTrackInfo: vi.fn(async () => undefined), saveTrackAnalysis: vi.fn(async () => undefined),
+  listLocalSongCueSets: vi.fn(async () => []), hideCloudRoutine: vi.fn(async () => undefined),
+  listDeletedRoutines: vi.fn(async () => []), restoreRoutine: vi.fn(async () => undefined),
   getRoutineWorkingCopy: vi.fn(), listRoutineWorkingCopies: vi.fn(async (): Promise<RoutineWorkingCopy[]> => []), saveRoutineWorkingCopy: vi.fn(), acknowledgeRoutineWorkingCopy: vi.fn(), clearActiveRoutine: vi.fn(),
   recordRoutineSyncAttempt: vi.fn(), reconcileRoutineWorkingCopy: vi.fn<(envelope: CloudRoutine) => Promise<RoutineWorkingCopy | null>>(async () => null), deleteRoutineWorkingCopy: vi.fn(),
   listCloudRoutines: vi.fn(async (): Promise<Routine[]> => []), listRoutinePublications: vi.fn(async (): Promise<Routine[]> => []),
@@ -2719,6 +2722,8 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     await cloudClick(t('cloudRefresh')); button(t('openDifferent')).click();
     const rows = appNodes.find(node => node.className === 'routine-library-rows')!;
     const row = rows.children.find(node => node.querySelector('.library-row-name')?.textContent === 'Authoritative newer head')!;
+    expect(rows.children.filter(node => node.querySelector('.library-row-name')?.textContent === 'Authoritative newer head')).toHaveLength(1);
+    expect(rows.children.some(node => node.querySelector('.library-row-name')?.textContent === app.working.get('routine-a')!.envelope.routine.name)).toBe(false);
     expect(row).toBeDefined(); row.querySelectorAll('button').find(node => node.title === t('openRoutine', { name: 'Authoritative newer head' }))!.click();
     await vi.waitFor(() => expect(appMocks.editor.routine!.name).toBe('Authoritative newer head'));
     expect(app.working.get('routine-a')).toMatchObject({ localVersion, cloudBaseRevision: app.server.envelope.routine.revision });

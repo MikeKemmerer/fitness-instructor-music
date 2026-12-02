@@ -28,6 +28,26 @@ these changes; it is historical, not the current operating guide.
 The standalone build uses the same **Save** button but saves only on this device.
 There is no separate class name or Save class setup step.
 
+### Recover routines and reuse song cues
+
+The routine chooser shows a cloud routine and its device working copy as one
+entry. Pending device edits are kept, not silently replaced by the cloud copy.
+Deleting a routine hides it; open **Deleted routines** in the chooser and select
+**Restore** to bring it back. Cloud restoration requires a connection. Retained
+previously deleted cloud routines can also appear here. Music is not removed.
+
+Device and Plex song imports now scan BPM and loudness, reusing saved library
+analysis for identical audio. New routine tracks inherit that analysis; later
+rescans do not change existing routines. If detection cannot identify a reliable
+tempo, the song still imports and can be rescanned from Library.
+
+When adding songs to a routine, **Choose saved cues** appears for songs with
+matching saved audio. Choose **No cues** (the default) or a previous routine for
+each song. Copies have independent cue IDs and never change their source routine.
+Count-based cues keep their original song positions, even if BPM was rescanned.
+Different recordings or encodings are not matched just because titles agree.
+Walk-in and walk-out playlists remain music-only.
+
 ## Before You Begin
 
 ### Playlists And Uploaded Audio
