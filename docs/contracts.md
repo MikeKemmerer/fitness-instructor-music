@@ -1,5 +1,21 @@
 # Initial Rehearsal Contract
 
+## Class progress waveform
+
+- Class Mode overlays a bounded, approximate RMS waveform on song progress, with
+  played/unplayed colors, a playhead and the existing cue markers. Practice keeps
+  its existing seeking surface; Class Mode remains non-seekable.
+- The player samples at most 128 bins x 512 frames x two channels from the
+  already-decoded playback buffer, without copying PCM or decoding additional
+  audio. Tempo-render latency offsets and the actual segment duration (including
+  Sweet trimming) determine the sampled range. Channels contribute energy
+  separately, so opposite-phase stereo does not cancel.
+- Waveforms are cached by buffer and segment duration in a WeakMap, never
+  retaining extra audio buffers. Only a small immutable normalized array enters
+  PlayerState. No server, schema migration or uploaded media is involved; cached
+  audio works offline. Fillers, unavailable waveform data and forced-colors mode
+  retain the ordinary progress bar. Waveform failure cannot block playback.
+
 ## Import analysis, saved cues and recoverable routines
 
 - Song intake from device and Plex uses the same serial BPM/loudness analysis

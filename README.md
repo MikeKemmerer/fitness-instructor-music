@@ -4,6 +4,10 @@ Private household fitness-class PWA. Public code, private music.
 
 ## Workflow Review
 
+Version 0.3.2 adds a SoundCloud-style approximate song waveform to the Class Mode
+progress bar, retaining cue markers and played/unplayed progress without extra
+audio decoding or changing playback quality.
+
 Version 0.3.1 fixes AAC/M4A playlist imports that failed with
 `audio_duration_mismatch`, analyzes BPM and loudness for every imported song,
 makes routine deletion recoverable from **Deleted routines**, shows one row per

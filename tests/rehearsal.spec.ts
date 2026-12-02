@@ -824,12 +824,32 @@ test('filler audition and playback-only class view work in portrait and landscap
   await expect(page.locator('#panel-teach').getByRole('button', { name: 'Prepare for Practice / Teach', exact: true })).toBeHidden();
   await expect(page.locator('.app-header')).toBeHidden();
   await expect.poll(async () => Number(await page.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeGreaterThan(0);
-  for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+  const waveform = page.locator('.progress-waveform').first();
+  await expect(waveform).toBeVisible();
+  const shape = await waveform.locator('path').getAttribute('d');
+  expect(new Set(shape!.match(/v[\d.]+/g)).size).toBeGreaterThan(1);
+  await expect(page.locator('.progress-waveform-played path')).toHaveAttribute('d', shape!);
+  await expect(page.locator('.cue-markers')).toBeVisible();
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  const progress = page.getByRole('progressbar', { name: 'Track progress', exact: true });
+  const position = await progress.getAttribute('aria-valuenow');
+  await progress.click({ position: { x: 200, y: 20 } });
+  await expect(progress).toHaveAttribute('aria-valuenow', position!);
+  for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1280, height: 900 }]) {
     await page.setViewportSize(viewport);
+    await expect(waveform).toBeVisible();
+    const waveBounds = await waveform.boundingBox();
+    const progressBounds = await progress.boundingBox();
+    expect(waveBounds!.width).toBeLessThanOrEqual(progressBounds!.width);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.screenshot({ path: `test-results/class-${viewport.width}.png`, fullPage: true });
   }
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(waveform).toBeHidden();
+  expect(await page.locator('.progress-fill').evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  await page.emulateMedia({ forcedColors: 'none' });
   await page.getByRole('button', { name: 'Exit class mode', exact: true }).click();
+  await expect(waveform).toBeHidden();
   await expect(page.getByRole('tab', { name: 'Routines', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
 });

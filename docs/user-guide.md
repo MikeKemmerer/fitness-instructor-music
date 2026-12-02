@@ -1,8 +1,11 @@
 # Fitness Music Player: Current Workflows
 
-Version 0.3.1. Adds import timing/analysis fixes, recoverable routine deletion and
-reusable song cues on top of the 0.3.0 Library and compact routine changes, with
-remaining limits documented below.
+Version 0.3.2. Class Mode shows an approximate song waveform in the progress bar:
+taller bars indicate louder passages, the accent color marks played audio, and
+cue markers stay visible. It follows playback tempo and trimmed endings, works
+with offline audio, and cannot be tapped to seek during class. Fillers and
+forced-colors mode retain the plain progress bar. Audio quality is unchanged.
+Includes the 0.3.1 import, routine recovery and saved-cue improvements.
 This is not a claim that a given build is deployed. Use the Azure app and check its
 footer build timestamp for the installed release. Do not start a local preview or
 browser suite on this resource-limited workstation.

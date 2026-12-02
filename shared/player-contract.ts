@@ -6,6 +6,8 @@ export interface PlayerState {
   trackIndex: number;
   elapsed: number;
   duration: number;
+  /** Relative song intensity on the current playback timeline; absent for fillers. */
+  waveform?: readonly number[];
   classElapsed: number;
   currentCue: string;
   nextCue: string;

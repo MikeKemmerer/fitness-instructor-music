@@ -11,6 +11,7 @@ import { ArrowRight, Bell, BellOff, Check, Copy, Hand, Headphones, ListMusic, Lo
 import { allRoutineTracks, cueSeconds, newRoutine, validateRoutine, type Cue, type Routine, type Track } from '../../shared/routine';
 import type { PlayerState } from '../../shared/player-contract';
 import { createPlayer } from './player';
+import { waveformPath } from './waveform';
 import { createAudioPreview } from './audio-preview';
 import { detectTrackBpm } from './bpm';
 import { analyzeTrackLoudness } from './loudness';
@@ -796,6 +797,19 @@ progress.setAttribute('aria-valuemin', '0');
 const progressFill = element('div', 'progress-fill');
 const markers = element('div', 'cue-markers');
 markers.setAttribute('aria-hidden', 'true');
+const waveformPaths = ['', ' progress-waveform-played'].map(suffix => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', `progress-waveform${suffix}`);
+  svg.setAttribute('viewBox', '0 0 1024 64');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svg.append(path);
+  progress.append(svg);
+  return path;
+});
+let displayedWaveform: readonly number[] | undefined;
 progress.append(progressFill, markers);
 const timeline = element('div', 'timeline');
 const progressSurface = element('div', 'progress-surface');
@@ -2866,7 +2880,16 @@ function renderPlayback(): void {
   updateText(remaining, formatTime(loaded ? Math.max(0, state.duration - state.elapsed) : track?.duration ?? 0));
   updateText(classElapsed, formatTime(loaded ? state.classElapsed : 0));
   const position = loaded ? Math.min(duration, Math.max(0, state.elapsed)) : 0;
-  progressFill.style.width = `${duration > 0 ? 100 * position / duration : 0}%`;
+  const playedPercent = `${duration > 0 ? 100 * position / duration : 0}%`;
+  progressFill.style.width = playedPercent;
+  progress.style.setProperty('--waveform-progress', playedPercent);
+  const waveform = loaded ? state.waveform : undefined;
+  if (displayedWaveform !== waveform) {
+    displayedWaveform = waveform;
+    const path = waveform ? waveformPath(waveform) : '';
+    for (const node of waveformPaths) node.setAttribute('d', path);
+    progress.classList.toggle('has-waveform', !!waveform);
+  }
   progress.setAttribute('aria-valuemax', String(duration));
   progress.setAttribute('aria-valuenow', String(Math.floor(position)));
   progress.setAttribute('aria-valuetext', t('progressTime', { elapsed: formatTime(position), duration: formatTime(duration) }));
