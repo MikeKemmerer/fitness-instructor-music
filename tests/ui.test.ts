@@ -3410,6 +3410,11 @@ describe('dedicated playlist workspace', () => {
     expect(output.textContent).toBe('140%');
     slider.value = String(gainToPosition(1)); slider.dispatchEvent(new Event('input'));
     expect(output.textContent).toBe(`${Math.round(sliderGain(1) * 100)}%`); expect(slider.getAttribute('aria-valuetext')).toBe(output.textContent);
+    toggle().click(); expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    fixture.button(t('openRoutine', { name: 'Other' })).click(); await fixture.settled();
+    toggle().click(); await fixture.settled();
+    expect(fixture.input().value).toBe('Arrival'); expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(fixture.root.querySelector('.playlist-editor')!.hidden).toBe(false);
   });
   it('opens a playlist requested from Routines expanded and reports one that no longer exists', async () => {
     local.set('arrival', mix('arrival', 'Arrival')); local.set('other', mix('other', 'Other'));

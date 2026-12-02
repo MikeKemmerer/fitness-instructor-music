@@ -420,6 +420,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
       ...(selected.published ? { revision: selected.revision } : {}) });
   }
   function accept(value: Staged) {
+    collapsedId = null;
     stopPreview(); playlist = structuredClone(value.envelope.playlist); assets = structuredClone(value.envelope.media);
     envelope = value.source === 'household' ? structuredClone(value.envelope) : null;
     source = value.source; copy = value.copy; dirty = false; persisted = true; observe(); render();
