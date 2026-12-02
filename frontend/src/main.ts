@@ -959,7 +959,10 @@ const classMode = createClassMode(shell, exitClass,
   fitMoveNote(currentNote);
   syncPracticeControls();
 });
-classToolbar.append(iconButton(t('fullscreen'), Maximize2, () => classMode.enter()));
+const fullscreen = iconButton(t('fullscreen'), Maximize2, () => classMode.enter());
+fullscreen.classList.add('native-fullscreen');
+fullscreen.hidden = document.fullscreenEnabled === false;
+classToolbar.append(fullscreen);
 
 const editorHeading = element('header', 'editor-heading');
 const editorTitle = element('div', 'editor-identity');
@@ -1183,7 +1186,11 @@ const plexPlaylistRoutine = () => {
   dismissChooser(); closeRoutine(start);
 };
 const newFromPlex = iconButton(t('plexFromPlaylist'), ListMusic, plexPlaylistRoutine, true);
-newDraft.after(newFromPlex);
+const newRoutineMenu = actionMenu(t('newRoutine'), Plus, true);
+newRoutineMenu.element.classList.add('new-routine-menu');
+const newRoutineChevron = element('span', 'menu-chevron'); setButtonIcon(newRoutineChevron, ChevronDown);
+newRoutineMenu.trigger.append(newRoutineChevron);
+newRoutineMenu.commands.append(newDraft, newFromPlex);
 const validation = element('div', 'validation');
 validation.id = 'routine-validation';
 validation.tabIndex = -1;
@@ -1635,9 +1642,15 @@ replaceDialog.append(element('h2', '', t('replaceAnother')), replaceTarget,
 shell.append(replaceDialog); overflowActions.insertBefore(replaceAnother, cloudDelete);
 const libraryToolbar = element('div', 'library-toolbar');
 const routineTrash = iconButton(t('deletedRoutines'), RotateCcw, () => { void openRoutineTrash(); }, true);
-libraryToolbar.append(locationMenu, statusMenu, field(t('favoritesOnly'), favoritesOnly), cloudRefresh, routineTrash);
+libraryToolbar.append(locationMenu, statusMenu, field(t('favoritesOnly'), favoritesOnly));
+const routineSearch = element('search', 'routine-search');
+routineSearch.append(field(t('searchRoutines'), searchRoutines), cloudRefresh);
+const routineAdvanced = sectionDisclosure(t('advanced'), 'routine-advanced', '');
+routineAdvanced.body.append(routineTrash);
+const searchArea = element('div', 'routine-search-area');
+searchArea.append(routineSearch, libraryToolbar, routineAdvanced.element);
 cloudRefresh.hidden = !hostedPilot;
-routineLibrary.append(searchRoutines, libraryToolbar, cloudPanel, routineRows);
+routineLibrary.append(searchArea, cloudPanel, newRoutineMenu.element, routineRows);
 editorTitle.append(draftIdentity);
 panels.edit.append(editorHeading, routineLibrary, editorActions, validation, routineWorkflow, editor);
 editorHeadingActions.append(exportPanel.element);
@@ -1750,7 +1763,7 @@ function closeRoutine(after?: () => void): void {
       editorBusy = false; syncAvailability();
       if (completed && !appDisposed) {
         if (after) after();
-        else (newDraft.hidden ? searchRoutines : newDraft).focus({ preventScroll: true });
+        else (newDraft.hidden ? searchRoutines : newRoutineMenu.trigger).focus({ preventScroll: true });
       }
     }
   };
@@ -1794,7 +1807,7 @@ const recoveries = createRecoveryPanel({
     });
   },
 });
-draftIdentity.after(recoveries.element);
+routineAdvanced.body.insertBefore(recoveries.element, routineTrash);
 
 const readyPanel = element('section', 'settings-section readiness');
 readyPanel.setAttribute('aria-label', t('readiness'));
@@ -2466,6 +2479,10 @@ function syncAvailability(): void {
   localSelection.hidden = true;
   newDraft.hidden = !author || routineOpen; newDraft.disabled = busy;
   newFromPlex.hidden = newDraft.hidden; newFromPlex.disabled = busy;
+  newRoutineMenu.element.hidden = newDraft.hidden;
+  newRoutineMenu.trigger.setAttribute('aria-disabled', String(busy));
+  if (busy || newDraft.hidden) newRoutineMenu.close();
+  routineAdvanced.element.hidden = !author;
   editorDemo.hidden ||= routineOpen;
   addTrackMenu.element.hidden = !author || !routineOpen;
   addTrackMenu.trigger.setAttribute('aria-disabled', String(busy || draft.locked || !canEdit()));
@@ -2514,6 +2531,11 @@ function syncAvailability(): void {
   if (composition && !routineOpen) composition.controls.hidden = true;
   protection.sync();
   recoveries.element.hidden = !author;
+  const recoveryParent = routineOpen ? editorTitle : routineAdvanced.body;
+  if (recoveries.element.parentElement !== recoveryParent) {
+    if (routineOpen) draftIdentity.after(recoveries.element);
+    else routineAdvanced.body.insertBefore(recoveries.element, routineTrash);
+  }
   recoveries.sync();
   readyPanel.hidden = shell.classList.contains('class-mode');
   prepare.setAttribute('aria-busy', String(transportOperation.pending));
@@ -3050,7 +3072,7 @@ function disposeApp(): void {
   audioPicker.dispose();
   plexPicker.dispose();
   exportPanel.dispose();
-  moreMenu.dispose(); addTrackMenu.dispose();
+  moreMenu.dispose(); addTrackMenu.dispose(); newRoutineMenu.dispose();
   chooserErrors.dispose();
   if (chooserDialog.open) chooserDialog.close();
   document.documentElement.classList.remove('routine-chooser-open');

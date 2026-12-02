@@ -497,6 +497,21 @@ Offline runtime exports `listFillerRecordings()`, `addFillerRecording(file:File,
 
 ## Library Page And Song Analysis (v0.3.0)
 
+v0.3.2 UI additions: Songs/Fillers use the shared top source menu (device and
+Plex; Fillers also offers existing library audio), the existing resumable intake,
+and one icon-only catalog Refresh. Metadata pages are fetched serially with
+cycle/request bounds; a failed refresh retains the previous complete catalog.
+At most 2,048 metadata entries are retained, with an explicit truncation notice.
+Client-side search precedes pagination: 15 rows by default, a shared device-only
+15/25/50 page-size preference, and previous/next controls at the bottom.
+No bulk audio download is introduced. Re-scan progress uses a nonmodal popover,
+with a fixed-position fallback and indeterminate analysis; it never grabs focus.
+Playlist local-only refreshes retain the last complete remote catalog for the
+current identity. New playlist remains available and reuses Save/Discard/Cancel.
+The routine chooser groups recovery and trash under Advanced; New routine is a
+menu above its list. Demos default disabled without changing an explicit opt-in.
+Teach hides native fullscreen at mobile widths; Class Mode remains available.
+
 Supersedes the Settings-based Uploaded audio and filler management UI described above (API routes unchanged except the metadata fields below). The Library page replaces the Playlists page and contains stacked sections Playlists, Songs and Fillers. Each section has its own upload area and identical row UX (preview, edit, usage, delete). Uploads move out of Settings; the dedicated filler management UI is replaced by the Fillers section (same household/local rules and `FillerRecording` contract as Shared Filler Library).
 
 **Library analysis metadata.** `LibraryMetadata` gains optional `firstBeat` (seconds, >=0, and < `duration` when known; same meaning as `Track.firstBeat`), `gain` (linear 0..1.5, same range as `Track.gain`; the recommended level), `loudnessLufs` (integrated loudness, -70..0), `peakDbfs` (measured peak dBFS, -150..20; measured, not true peak) and `analyzedAt` (ISO string from `Date.toISOString()`), alongside existing `bpm` (40..220). `Track` has no `lastBeat`, so none is added. `loudnessLufs` + `peakDbfs` are `LoudnessEstimate.integratedLufs`/`peakDbfs`, enough to recompute a recommended gain without re-decoding. All fields optional; absent = unknown and existing documents stay valid. `validateLibraryAnalysis(fields, duration?)` in shared/cloud-contract.ts is the single validator (rejects non-finite/out-of-range). The metadata PUT body is exactly `{title,artist}` plus any of those analysis keys (`LIBRARY_ANALYSIS_KEYS`); PUT replaces the editable set, so clients resend analysis fields they want kept. Intake facts (`filename`,`duration`) remain non-overwritable. Metadata max 4KiB still applies.

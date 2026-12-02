@@ -86,6 +86,8 @@ export function createPlaylistEditor(context: PlaylistContext) {
   let catalogGeneration = 0;
   let controller: AbortController | null = null;
   let choices: Choice[] = [];
+  let cloudCatalog: MusicPlaylist[] | null = null;
+  let catalogOwner = '';
   let knownPlaylists: CloudMusicPlaylist[] = [];
   let ownedPreview: string | null = null;
   let returnVisible = false;
@@ -293,17 +295,27 @@ export function createPlaylistEditor(context: PlaylistContext) {
     await syncQueue(transfer, assert); await catalog(transfer, assert);
   }); });
   const newButton = iconButton(t('newPlaylist'), Plus, () => {
-    if (!available() || !author() || playlist) return;
-    playlist = newMusicPlaylist(); playlist.name = t('newPlaylist'); source = context.hosted ? 'household' : 'local';
-    assets = {}; copy = null; envelope = null; persisted = false; dirty = true; generation++; observe(); render(); name.focus();
+    if (!available() || !author()) return;
+    const create = () => {
+      stopPreview();
+      if (playlist) { dirty = false; observe(); }
+      playlist = newMusicPlaylist(); playlist.name = t('newPlaylist'); source = context.hosted ? 'household' : 'local';
+      assets = {}; copy = null; envelope = null; persisted = false; dirty = true; generation++; observe(); render(); name.focus();
+    };
+    if (playlist && dirty) decide(t('playlistSwitchPrompt', { name: playlist.name }), newButton, async (saving, transfer, assert) => {
+      if (saving) await save(transfer, assert);
+      assert(); create();
+    });
+    else create();
   });
   const fromPlex = iconButton(t('importFromPlex'), Download, () => { void importPlex(); });
   // Third-party mark keeps its real colour; the arrow beside it says "import".
   if (typeof document.createElementNS === 'function') { fromPlex.querySelector('svg')?.remove(); fromPlex.insertBefore(plexImportIcon(), fromPlex.firstChild); }
   fromPlex.classList.add('plex-import-button');
-  filters.append(search, refresh, fromPlex, newButton, sortSelect, filterSelect);
+  filters.append(search, refresh, fromPlex, newButton);
+  const viewFilters = element('div', 'playlist-view-filters'); viewFilters.append(sortSelect, filterSelect);
   const choiceRows = element('div', 'playlist-library-rows');
-  chooser.append(filters, choiceRows);
+  chooser.append(filters, viewFilters, choiceRows);
   const toggles: HTMLButtonElement[] = [];
   let currentToggle: HTMLButtonElement | null = null;
   let currentName: HTMLElement | null = null;
@@ -385,6 +397,9 @@ export function createPlaylistEditor(context: PlaylistContext) {
   }
   async function catalog(transfer: CloudTransfer, assert: () => void, remote = true) {
     const request = ++catalogGeneration;
+    const user = getCloudContext().user;
+    const identity = JSON.stringify(user ? [user.id, user.authVersion, user.role] : null);
+    if (catalogOwner !== identity) { catalogOwner = identity; cloudCatalog = null; }
     const local = author() ? await offline.listMusicPlaylists() : []; assert();
     const publications = author() ? await offline.listMusicPlaylistPublications() : []; assert();
     const working = author() ? await offline.listPlaylistWorkingCopies() : []; assert();
@@ -392,13 +407,17 @@ export function createPlaylistEditor(context: PlaylistContext) {
     const result = new Map<string, Choice>();
     const addChoice = (value: Choice) => result.set(`${value.source}:${value.playlist.id}:${value.playlist.published}`, value);
     for (const value of [...local, ...publications]) addChoice({ playlist: value, source: 'local' });
-    for (const value of cached) if (author() || value.playlist.published) addChoice({ playlist: value.playlist, source: 'household' });
+    for (const value of cloudCatalog ?? cached.map(value => value.playlist)) {
+      if (author() || value.published) addChoice({ playlist: value, source: 'household' });
+    }
     if (remote && online()) {
       for (const published of (author() ? [false, true] : [true])) {
         for (const [id, value] of result) if (value.source === 'household' && value.playlist.published === published) result.delete(id);
         for (const value of await library.listPlaylists(published, transfer)) addChoice({ playlist: value, source: 'household' });
         assert();
       }
+      assert(); if (request !== catalogGeneration) return;
+      cloudCatalog = [...result.values()].filter(value => value.source === 'household').map(value => value.playlist);
     }
     for (const value of working) {
       const cloud = value.pendingCloud || value.cloudBaseRevision !== null;
@@ -746,7 +765,7 @@ export function createPlaylistEditor(context: PlaylistContext) {
     const active = !!playlist; workspace.hidden = !active || collapsed(); metadata.hidden = !active;
     filterSelect.hidden = !filtering();
     back.hidden = !returnVisible; back.disabled = !available(); close.disabled = !available();
-    newButton.hidden = active || !author(); newButton.disabled = !available(); refresh.disabled = !available(); search.disabled = !available();
+    newButton.hidden = !author(); newButton.disabled = !available(); refresh.disabled = !available(); search.disabled = !available();
     fromPlex.hidden = !author(); fromPlex.disabled = !available();
     name.disabled = !editable(); file.disabled = importAudio.disabled = !editable();
     saveButton.hidden = more.element.hidden = add.element.hidden = !author();

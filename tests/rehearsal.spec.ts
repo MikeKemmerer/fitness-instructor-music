@@ -12,6 +12,8 @@ const { unzipSync } = createRequire(new URL('../frontend/package.json', import.m
 
 async function demo(page: Page) {
   await page.goto('/');
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Disable demos', exact: true }).uncheck();
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await page.getByRole('button', { name: 'Load demo', exact: true }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -124,6 +126,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize(viewport);
     await page.goto(process.env.FIM_REMOTE_BASE_URL ?? '/');
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await expect(page.getByRole('checkbox', { name: 'Disable demos', exact: true })).toBeChecked();
+    await page.getByRole('checkbox', { name: 'Disable demos', exact: true }).uncheck();
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
     await page.getByRole('button', { name: 'Load demo', exact: true }).click();
     const edit = page.locator('#panel-edit');
@@ -301,6 +306,7 @@ test('song cue choices default to none and deleted routines restore with their a
   expect(saved.tracks.at(-1)!.cues[0]!.id).not.toBe(original.cues[0]!.id);
   page.once('dialog', dialog => dialog.accept());
   await page.locator('.editor-footer').getByRole('button', { name: 'Delete routine', exact: true }).click();
+  await page.locator('.routine-advanced > summary').click();
   await page.getByRole('button', { name: 'Deleted routines', exact: true }).click();
   const trash = page.getByRole('dialog', { name: 'Deleted routines', exact: true });
   await trash.getByRole('button', { name: `Restore ${source.name}`, exact: true }).click();
@@ -815,6 +821,7 @@ test('filler audition and playback-only class view work in portrait and landscap
   await expect(page.getByRole('button', { name: 'Stop filler preview', exact: true })).toBeDisabled();
   await page.getByRole('tab', { name: 'Teach', exact: true }).click();
   await automaticReady(page);
+  await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeHidden();
   await page.getByRole('button', { name: 'Start class', exact: true }).click();
   await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
@@ -1155,6 +1162,7 @@ test('full class workflow uses saved references, silent practice and real audio 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/'); await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
   await page.getByRole('textbox', { name: 'Routine name', exact: true }).fill('Synthetic full class');
   await page.locator('#app > input[type=file][aria-label="Import audio"]').setInputFiles([
     { name: 'Routine A.wav', mimeType: 'audio/wav', buffer: syntheticWav(9) },
@@ -1849,6 +1857,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(page.locator('details[data-track-id]')).toHaveCount(0);
   await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Routine name', exact: true })).toHaveValue('My fitness routine');
   const wav = syntheticWav(70);
   await page.locator('#app > input[type=file][aria-label="Import audio"]').setInputFiles({ name: 'Synthetic seventy seconds.wav', mimeType: 'audio/wav', buffer: wav });

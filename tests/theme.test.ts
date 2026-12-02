@@ -32,14 +32,14 @@ describe('local appearance', () => {
 
   it('validates stored preferences without importing unrelated data', () => {
     expect(parsePreferences('{"accent":"pink","highContrast":"true","progressHeight":900,"token":"ignored"}'))
-      .toEqual({ mode: 'light', accent: 'teal', highContrast: false, progressHeight: 120, disableDemos: false });
+      .toEqual({ mode: 'light', accent: 'teal', highContrast: false, progressHeight: 120, disableDemos: true });
     expect(parsePreferences('{"progressHeight":1}').progressHeight).toBe(44);
   });
 
-  it('keeps demos enabled for existing preferences and accepts only a boolean disable flag', () => {
-    expect(parsePreferences(null).disableDemos).toBe(false);
-    expect(parsePreferences('{"mode":"dark"}').disableDemos).toBe(false);
-    expect(parsePreferences('{"disableDemos":"true"}').disableDemos).toBe(false);
+  it('disables demos by default while preserving an explicit opt-in', () => {
+    expect(parsePreferences(null).disableDemos).toBe(true);
+    expect(parsePreferences('{"mode":"dark"}').disableDemos).toBe(true);
+    expect(parsePreferences('{"disableDemos":"true"}').disableDemos).toBe(true);
     expect(parsePreferences('{"disableDemos":true}').disableDemos).toBe(true);
     expect(parsePreferences('{"disableDemos":false}').disableDemos).toBe(false);
   });

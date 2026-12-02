@@ -21,7 +21,7 @@ export const palette: Record<Accent, { light: string; dark: string }> = {
 
 export function parsePreferences(raw: string | null, prefersDark = false): Preferences {
   const defaults: Preferences = {
-    mode: prefersDark ? 'dark' : 'light', accent: 'teal', highContrast: false, progressHeight: 64, disableDemos: false,
+    mode: prefersDark ? 'dark' : 'light', accent: 'teal', highContrast: false, progressHeight: 64, disableDemos: true,
   };
   try {
     const value: unknown = JSON.parse(raw ?? 'null');
@@ -31,7 +31,7 @@ export function parsePreferences(raw: string | null, prefersDark = false): Prefe
       mode: stored.mode === 'dark' || stored.mode === 'light' ? stored.mode : defaults.mode,
       accent: accents.includes(stored.accent as Accent) ? stored.accent as Accent : defaults.accent,
       highContrast: stored.highContrast === true,
-      disableDemos: stored.disableDemos === true,
+      disableDemos: stored.disableDemos !== false,
       progressHeight: typeof stored.progressHeight === 'number' && Number.isFinite(stored.progressHeight)
         ? Math.min(120, Math.max(44, stored.progressHeight)) : defaults.progressHeight,
     };

@@ -1,6 +1,8 @@
 export const enUS = {
   uploadedAudio: 'Uploaded audio', managedSongs: 'Songs', managedFillers: 'Fillers', refreshAudio: 'Refresh audio',
   tracksPerPage: 'Tracks per page', previousPage: 'Previous page', nextPage: 'Next page',
+  advanced: 'Advanced',
+  libraryAddSong: 'Add song', libraryAddFiller: 'Add filler', closeAudioProgress: 'Close scan progress', audioScanCancelled: 'Scan cancelled.',
   audioPagination: '{kind} pages', audioPageRange: '{start}-{end} of {total}',
   library: 'Library', audioScanning: 'Scanning {name}…', audioScanFailed: 'Could not scan this audio.', audioScanned: 'Scanned {name}.',
   rescanAudio: 'Re-scan BPM and level', libraryRowBpm: '{bpm} BPM', libraryRowLevel: 'Level {percent}%', libraryNotScanned: 'Not scanned',
