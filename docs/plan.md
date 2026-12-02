@@ -806,7 +806,7 @@ Library assets referenced by locked/published routines must not be replaced or g
 
 Shared musical content, personal preferences and per-device/class layouts are distinct. Phone/tablet portrait/landscape layouts, progress height, cue text and timers must not overwrite each other. Seven accents (red, orange, amber, green, teal, blue, violet), light/dark and high contrast. Neutral surfaces, tested contrast, accessible controls, explicit labels. US English catalog with a future localization boundary; no second language now.
 
-Prepare verifies every required audio asset and stores compressed files, not whole-class decoded PCM. Decode a bounded current/next window. An active class pins its app/media version. No forced seven-day expiry or sign-in during offline playback; token expiration only blocks cloud operations. Explicit logout clears private local data; disconnected copies cannot be remotely revoked. Browser eviction remains possible, so preflight and actual device tests are mandatory.
+Prepare verifies every required audio asset and stores compressed files, not whole-class decoded PCM. Decode a bounded current/next window, plus the first tempo-rendered routine song during walk-in, within a 512 MiB runtime PCM budget. An active class pins its app/media version. No forced seven-day expiry or sign-in during offline playback; token expiration only blocks cloud operations. Explicit logout clears private local data; disconnected copies cannot be remotely revoked. Browser eviction remains possible, so preflight and actual device tests are mandatory.
 
 ## Azure Direction
 

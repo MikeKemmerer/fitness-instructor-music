@@ -7,7 +7,7 @@ import { plannedTrackDuration, routinePlan, transitionOverlap, usesSweetBoundary
 import { getFillerBuffer, LOFI_ASSET, releaseFillerCache } from './filler-audio';
 import { assertRuntimeDecoderAvailable, decodeRuntimeAudio, estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, registerRuntimePcm, reserveRuntimePcm, runtimePcmBytes } from './native-audio';
 import { classFillers, classPhases, fillerKey, snapshotClassAudio } from './session-runtime';
-import { renderPitchPreserved, tempoInputAt, tempoOutputAt, trackTempoMap, type TempoPoint } from './tempo-stretch';
+import { renderTempoTrack, tempoInputAt, tempoOutputAt, trackTempoMap, type TempoPoint, type TempoSourceHolder } from './tempo-stretch';
 
 export { transitionOverlap };
 
@@ -154,8 +154,36 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
   const position = () => running && context && !seeking ? checkpoint + Math.max(0, context.currentTime - anchor) : checkpoint;
   const ownerAt = (seconds: number) => segments.findLast(segment => segment.start <= seconds) ?? segments[0];
   const phaseOf = (segment?: Segment): ClassPhase => segment?.phase ?? 'routine';
-  const tempoMapForTrack = (index: number, plan = segments) => plan.find(segment =>
-    segment.kind === 'song' && segment.trackIndex === index)?.tempoMap;
+  // Rendered tempo buffers remember which map produced them, so a plan that needs different
+  // tempo audio for the same track never plays a stale render or an unrendered source.
+  const renderSignatures = new WeakMap<AudioBuffer, { key: string; duration: number; offset: number }>();
+  const mapKeys = new WeakMap<TempoPoint[], string>();
+  let lookahead: { key: unknown[]; plan: Segment[] } | null = null;
+  const tempoKey = (map?: TempoPoint[]): string => {
+    if (!map || map.every(point => Math.abs(point.rate - 1) <= 0.001)) return 'source';
+    const cached = mapKeys.get(map);
+    if (cached) return cached;
+    let hash = 0x811c9dc5;
+    for (const point of map) {
+      for (const value of [point.outputSeconds * 1e4, point.inputSeconds * 1e4, point.rate * 1e6]) {
+        hash = Math.imul(hash ^ Math.round(value), 0x01000193) >>> 0;
+      }
+    }
+    const key = `${map.length}:${Math.round(map.at(-1)!.outputSeconds * 1e3)}:${hash.toString(36)}`;
+    mapKeys.set(map, key);
+    return key;
+  };
+  const fits = (buffer: AudioBuffer, segment?: Segment): boolean => {
+    if (!segment || segment.kind !== 'song') return true;
+    const key = tempoKey(segment.tempoMap);
+    const signature = renderSignatures.get(buffer);
+    if (!signature) return key === 'source';
+    return signature.key === key && signature.duration >= segment.duration - 0.01;
+  };
+  const targetSegment = (index: number, seconds: number, plan: Segment[]): Segment | undefined => {
+    const songs = plan.filter(segment => segment.kind === 'song' && segment.trackIndex === index);
+    return songs.find(segment => end(segment) > seconds) ?? songs[0];
+  };
   const cueOffset = (cue: Cue, track: Track, segment?: Segment) => {
     if (cue.anchor.kind === 'interval') return cue.anchor.seconds;
     const sourceSeconds = cueSeconds(cue, track);
@@ -474,7 +502,30 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     return context;
   }
 
-  function windowIndices(seconds: number): number[] {
+  // The next phase's plan while walk-in or a phase filler plays, cached per active plan so ticks stay cheap.
+  function phaseLookahead(seconds: number): Segment[] {
+    const current = ownerAt(seconds);
+    if (!current || !classAudio || !routine) return [];
+    const phase = phaseOf(current);
+    const target = phase === 'walk-in' && current.kind === 'song'
+      ? nextPhase('walk-in') === 'routine' ? 'routine' : null
+      : current.kind === 'filler' && phase !== 'routine' ? nextPhase(phase) : null;
+    if (!target || target === 'finished') return [];
+    const key = [segments, target, walkOutStart, routine, classAudio];
+    if (lookahead && lookahead.key.every((value, index) => value === key[index])) return lookahead.plan;
+    const plan = phasePlan(target, seconds, target === 'walk-out' ? walkOutStart : 0);
+    lookahead = { key, plan };
+    return plan;
+  }
+
+  // Walk-in that leads straight into the routine prefetches the first routine song, already tempo-rendered.
+  function prefetchIndex(seconds: number): number | undefined {
+    const current = ownerAt(seconds);
+    if (!current || current.kind !== 'song' || phaseOf(current) !== 'walk-in') return undefined;
+    return phaseLookahead(seconds).find(segment => segment.kind === 'song')?.trackIndex;
+  }
+
+  function windowIndices(seconds: number, prefetch = false): number[] {
     const future = segments.filter(segment => segment.kind === 'song' && end(segment) > seconds);
     const indices = future.filter(segment => segment.start <= seconds).map(segment => segment.trackIndex);
     for (const segment of future) {
@@ -485,10 +536,11 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     if (current && phaseOf(current) === 'routine' && routine && current.trackIndex + 1 < routine.tracks.length &&
       !indices.includes(current.trackIndex + 1) && indices.length < 2) indices.push(current.trackIndex + 1);
     if (current && current.kind === 'filler' && classAudio && phaseOf(current) !== 'routine' && indices.length < 2) {
-      const target = nextPhase(phaseOf(current));
-      const upcoming = phasePlan(target, seconds, target === 'walk-out' ? walkOutStart : 0).find(segment => segment.kind === 'song');
+      const upcoming = phaseLookahead(seconds).find(segment => segment.kind === 'song');
       if (upcoming && !indices.includes(upcoming.trackIndex)) indices.push(upcoming.trackIndex);
     }
+    const early = prefetch ? prefetchIndex(seconds) : undefined;
+    if (early !== undefined && !indices.includes(early)) indices.push(early);
     return indices;
   }
 
@@ -514,7 +566,19 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     if (runtimePcmBytes() + bytes > MAX_RUNTIME_PCM_BYTES) throw new Error('audio_memory_limit');
   }
 
-  function prepareWindow(indices: number[], token: number, optional = false): Promise<void> {
+  // A song voice scheduled ahead of a skip or phase change still pins PCM the next window no longer keeps.
+  function reclaimFutureVoices(bytes: number): void {
+    if (runtimePcmBytes() + bytes <= MAX_RUNTIME_PCM_BYTES) return;
+    const kept = new Set(buffers.values());
+    const seconds = position();
+    for (const [segment, voice] of voices) {
+      if (segment.kind === 'song' && segment.start > seconds && voice.source.buffer && !kept.has(voice.source.buffer)) {
+        releaseVoice(segment, voice);
+      }
+    }
+  }
+
+  function prepareWindow(indices: number[], token: number, optional = false, plan = segments): Promise<void> {
     const snapshot = sourceTracks;
     const operation = decodeQueue.then(async () => {
       if (token !== generation || !snapshot) return;
@@ -522,53 +586,66 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       trimFillers(seconds);
       const audible = new Set([...voices.keys()].filter(segment => segment.kind === 'song' && segment.start <= seconds && end(segment) > seconds)
         .map(segment => segment.trackIndex));
+      const early = prefetchIndex(seconds);
       for (const index of buffers.keys()) {
-        if (!indices.includes(index) && !audible.has(index)) buffers.delete(index);
+        if (!indices.includes(index) && !audible.has(index) && index !== early) buffers.delete(index);
       }
       for (const index of indices) {
         if (token !== generation) return;
-        if (buffers.has(index)) continue;
+        const target = targetSegment(index, seconds, plan);
+        const existing = buffers.get(index);
+        if (existing && fits(existing, target)) continue;
+        if (existing) {
+          buffers.delete(index);
+          for (const [segment, voice] of voices) {
+            if (segment.start > seconds && voice.source.buffer === existing && !fits(existing, segment)) releaseVoice(segment, voice);
+          }
+        }
         const track = snapshot[index];
-        const blob = await getTrackBlob(track.id);
-        if (token !== generation) return;
-        if (!blob) throw new Error('missing_audio');
+        const releases: (() => void)[] = [];
+        let active = true;
         try {
-          const decodeAtRate = (sampleRate: number) => {
-            const bytes = estimateRuntimePcm(track.duration, 2, sampleRate);
-            if (bytes > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
-            makeRoom(bytes, position());
-            return decodeRuntimeAudio(() => blob.arrayBuffer(), bytes, sampleRate, decoded => {
-              if (!Number.isFinite(decoded.duration) || decoded.duration <= 0 || decoded.duration > MAX_TRACK_SECONDS ||
-                Math.abs(decoded.duration - track.duration) > 0.1) throw new Error('audio_duration_mismatch');
-              if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 || !Number.isInteger(decoded.numberOfChannels) ||
-                decoded.numberOfChannels < 1 || decoded.numberOfChannels > 2 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_BYTES) {
-                throw new Error('audio_memory_limit');
-              }
-            }, decoded => { if (token === generation) buffers.set(index, decoded); });
-          };
-          let decoded: AudioBuffer;
-          try { decoded = await decodeAtRate(44100); }
-          catch (error) {
-            if (!(error instanceof Error) || error.message !== 'audio_memory_limit') throw error;
-            decoded = await decodeAtRate(22050);
-          }
+          const bytes = estimateRuntimePcm(track.duration);
+          if (bytes > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
+          const map = target && tempoKey(target.tempoMap) !== 'source' ? target.tempoMap! : undefined;
+          const outputDuration = target?.duration ?? track.duration;
+          const renderBytes = map ? Math.max(bytes, Math.ceil((outputDuration + 0.15) * 44100) * 2 * 4) : 0;
+          reclaimFutureVoices(bytes + renderBytes);
+          makeRoom(bytes + renderBytes, position());
+          if (renderBytes) releases.push(reserveRuntimePcm(renderBytes));
+          const blob = await getTrackBlob(track.id);
           if (token !== generation) return;
-          const tempo = tempoMapForTrack(index);
-          const tempoDuration = segments.find(segment => segment.kind === 'song' && segment.trackIndex === index)?.duration;
-          if (tempo && tempoDuration !== undefined && tempo.some(point => Math.abs(point.rate - 1) > 0.001)) {
-            const pcmBytes = decoded.length * decoded.numberOfChannels * 4;
-            const release = reserveRuntimePcm(pcmBytes * 3);
-            try {
-              const rendered = await renderPitchPreserved(decoded, tempo, tempoDuration);
-              if (token === generation) buffers.set(index, rendered);
-            } finally {
-              release();
+          if (!blob) throw new Error('missing_audio');
+          const holder: TempoSourceHolder = { buffer: null };
+          await decodeRuntimeAudio(() => blob.arrayBuffer(), bytes, 44100, decoded => {
+            if (!Number.isFinite(decoded.duration) || decoded.duration <= 0 || decoded.duration > MAX_TRACK_SECONDS ||
+              Math.abs(decoded.duration - track.duration) > 0.1) throw new Error('audio_duration_mismatch');
+            if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 || !Number.isInteger(decoded.numberOfChannels) ||
+              decoded.numberOfChannels < 1 || decoded.numberOfChannels > 2 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_BYTES) {
+              throw new Error('audio_memory_limit');
             }
-          }
+          }, decoded => {
+            if (token !== generation) return;
+            if (!map) { buffers.set(index, decoded); return; }
+            if (!active) return;
+            // The source stays reserved while the render owns its copy, so the peak is source + output.
+            releases.push(reserveRuntimePcm(decoded.length * decoded.numberOfChannels * 4));
+            holder.buffer = decoded;
+          });
+          if (token !== generation) return;
+          if (!map || !holder.buffer) continue;
+          const rendered = await renderTempoTrack(holder, map, outputDuration);
+          if (token !== generation) return;
+          for (const release of releases.splice(0)) release();
+          renderSignatures.set(rendered.buffer, { key: tempoKey(map), duration: outputDuration, offset: rendered.offset });
+          buffers.set(index, rendered.buffer);
         } catch (error) {
           if (optional && error instanceof Error && error.message === 'audio_memory_limit' &&
             !audible.has(index) && !(ownerAt(position())?.kind === 'song' && ownerAt(position())?.trackIndex === index)) continue;
           throw error;
+        } finally {
+          active = false;
+          for (const release of releases) release();
         }
       }
     });
@@ -695,7 +772,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     if (segment.kind === 'filler') {
       buffer = fillerBuffers.get(fillerKey(segment.filler ?? routine.filler));
     }
-    if (!buffer) return;
+    if (!buffer || segment.kind === 'song' && !fits(buffer, segment)) return;
     const source = context.createBufferSource();
     const gain = context.createGain();
     const level = context.createGain();
@@ -717,7 +794,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       if (voices.get(segment) === voice) releaseVoice(segment, voice);
     };
     const offset = seconds > segment.start ? seconds - segment.start : 0;
-    source.start(when, source.loop ? offset % buffer.duration : offset);
+    source.start(when, source.loop ? offset % buffer.duration : offset + (renderSignatures.get(buffer)?.offset ?? 0));
     if (segment.kind === 'song' || (segment.gainPoints && Number.isFinite(segment.duration))) {
       source.stop(anchor + end(segment) - checkpoint);
     }
@@ -814,12 +891,13 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     for (const [segment, voice] of voices) {
       if (end(segment) <= seconds) releaseVoice(segment, voice);
     }
-    const indices = windowIndices(seconds);
+    const indices = windowIndices(seconds, true);
     for (const index of buffers.keys()) {
       if (!indices.includes(index)) buffers.delete(index);
     }
     const current = ownerAt(seconds);
-    if (current && !voices.get(current)?.source.buffer && (current.kind === 'song' ? !buffers.has(current.trackIndex) :
+    const currentBuffer = current?.kind === 'song' ? buffers.get(current.trackIndex) : undefined;
+    if (current && !voices.get(current)?.source.buffer && (current.kind === 'song' ? !currentBuffer || !fits(currentBuffer, current) :
       !fillerBuffers.has(fillerKey(current.filler ?? routine.filler)))) {
       pauseWithError('audio_not_prepared', current.start);
       return;
@@ -833,17 +911,22 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       }
     }
     const needed = indices.filter(index => !failedPreparation.has(index));
+    const plan = [...segments, ...phaseLookahead(seconds)];
+    const stale = (index: number) => {
+      const buffer = buffers.get(index);
+      return !buffer || !fits(buffer, targetSegment(index, seconds, plan));
+    };
     const missingFiller = windowFillers(seconds).some(filler => !fillerBuffers.has(fillerKey(filler)));
-    if (prepare && !pendingNext && !pendingWindow && (needed.some(index => !buffers.has(index)) || missingFiller)) {
+    if (prepare && !pendingNext && !pendingWindow && (needed.some(stale) || missingFiller)) {
       const token = generation;
       const fillerKeys = windowFillers(seconds).map(fillerKey);
-      const preparation = prepareFillers(seconds, token).then(() => prepareWindow(needed, token, true));
+      const preparation = prepareFillers(seconds, token).then(() => prepareWindow(needed, token, true, plan));
       pendingWindow = preparation;
       void preparation.then(() => {
         if (token === generation) {
           pendingWindow = null;
           tick(windowFillers(position()).some(filler => !fillerKeys.includes(fillerKey(filler))) ||
-            windowIndices(position()).some(index => !needed.includes(index)));
+            windowIndices(position(), true).some(index => !needed.includes(index)));
         }
       }).catch(error => {
         if (token === generation) {
@@ -930,7 +1013,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       const resume = wasRunning ? audioContext().resume() : Promise.resolve();
       const indices = incomingIndex === undefined ? [] : wasRunning && current.kind === 'song' ?
         [current.trackIndex, incomingIndex] : [incomingIndex];
-      await Promise.all([resume, prepareWindow(indices, token)]);
+      await Promise.all([resume, prepareWindow(indices, token, false, [...upcoming, ...segments])]);
       if (token !== generation) return;
       await prepareFillers(seconds, token, upcoming);
       if (token !== generation || disposed) return;
@@ -1093,9 +1176,11 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     project();
     emit();
     try {
-      const required = segments.filter(segment => segment.kind === 'song' && segment.start <= target && end(segment) > target)
-        .map(segment => segment.trackIndex);
-      if (required.some(index => !buffers.has(index))) await prepareWindow(required, token);
+      const required = segments.filter(segment => segment.kind === 'song' && segment.start <= target && end(segment) > target);
+      if (required.some(segment => {
+        const buffer = buffers.get(segment.trackIndex);
+        return !buffer || !fits(buffer, segment);
+      })) await prepareWindow(required.map(segment => segment.trackIndex), token);
       if (token !== generation || disposed) return;
       seeking = false;
       anchor = context?.currentTime ?? 0;

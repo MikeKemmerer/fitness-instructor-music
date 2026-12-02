@@ -51,27 +51,69 @@ async function scheduleAt(node: StretchNode, context: OfflineAudioContext, point
   });
 }
 
-export async function renderPitchPreserved(
-  source: AudioBuffer,
-  points: readonly TempoPoint[],
-  duration: number,
-): Promise<AudioBuffer> {
-  assertTempoMap(points, duration, source.duration);
-  if (source.numberOfChannels < 1 || source.numberOfChannels > 2 || !Number.isInteger(source.sampleRate)) {
+export interface TempoSourceHolder {
+  buffer: AudioBuffer | null;
+}
+
+export interface RenderedTempoTrack {
+  buffer: AudioBuffer;
+  offset: number;
+}
+
+interface TempoSource {
+  channels: Float32Array<ArrayBuffer>[];
+  sampleRate: number;
+  duration: number;
+}
+
+// Synchronous so no async frame keeps the decoded AudioBuffer alive once its samples are copied.
+function takeSource(holder: TempoSourceHolder): TempoSource {
+  const source = holder.buffer;
+  holder.buffer = null;
+  if (!source || source.numberOfChannels < 1 || source.numberOfChannels > 2 || !Number.isInteger(source.sampleRate)) {
     throw new Error('invalid_audio');
   }
+  return {
+    channels: Array.from({ length: source.numberOfChannels }, (_, index) => new Float32Array(source.getChannelData(index))),
+    sampleRate: source.sampleRate,
+    duration: source.duration,
+  };
+}
+
+// A point that continues the previous constant rate along the same line adds a render suspension without changing audio.
+function significantPoints(points: readonly TempoPoint[]): TempoPoint[] {
+  const kept: TempoPoint[] = [];
+  for (const point of points) {
+    const last = kept.at(-1);
+    if (last && Math.abs(point.rate - last.rate) < 1e-9 &&
+      Math.abs(last.inputSeconds + (point.outputSeconds - last.outputSeconds) * last.rate - point.inputSeconds) < 1e-6) continue;
+    kept.push(point);
+  }
+  return kept;
+}
+
+/**
+ * Renders a tempo map from a decoded source while holding at most one copy of the source samples.
+ * The holder is cleared before rendering. The returned buffer starts `offset` seconds before output zero.
+ */
+export async function renderTempoTrack(
+  holder: TempoSourceHolder,
+  points: readonly TempoPoint[],
+  duration: number,
+): Promise<RenderedTempoTrack> {
+  const source = takeSource(holder);
+  assertTempoMap(points, duration, source.duration);
   if (moduleUrl) Object.assign(createStretch, { moduleUrl });
-  const sampleRate = source.sampleRate;
-  const channels = source.numberOfChannels;
+  const { sampleRate, channels } = source;
   const frames = Math.ceil((START_DELAY + duration + SCHEDULE_LEAD) * sampleRate);
-  const context = new OfflineAudioContext(channels, frames, sampleRate);
+  const context = new OfflineAudioContext(channels.length, frames, sampleRate);
   const stretch = await createStretch(context);
-  const buffers = Array.from({ length: channels }, (_, index) => new Float32Array(source.getChannelData(index)));
-  await stretch.addBuffers(buffers);
+  await stretch.addBuffers(channels, channels.map(channel => channel.buffer));
+  source.channels = [];
   stretch.connect(context.destination);
 
   const schedule = [
-    ...points.map(point => ({ point, active: true })),
+    ...significantPoints(points).map(point => ({ point, active: true })),
     { point: { outputSeconds: duration, inputSeconds: source.duration, rate: points.at(-1)!.rate }, active: false },
   ];
   const groups = new Map<number, typeof schedule>();
@@ -89,10 +131,19 @@ export async function renderPitchPreserved(
     for (const item of group) await scheduleAt(stretch, context, item.point, item.active);
     await context.resume();
   }
-  const rendered = await rendering;
-  const output = new AudioBuffer({ length: Math.ceil(duration * sampleRate), numberOfChannels: channels, sampleRate });
-  const start = Math.round(START_DELAY * sampleRate);
-  for (let channel = 0; channel < channels; channel++) {
+  return { buffer: await rendering, offset: START_DELAY };
+}
+
+export async function renderPitchPreserved(
+  source: AudioBuffer,
+  points: readonly TempoPoint[],
+  duration: number,
+): Promise<AudioBuffer> {
+  const { buffer: rendered, offset } = await renderTempoTrack({ buffer: source }, points, duration);
+  const { sampleRate, numberOfChannels } = rendered;
+  const output = new AudioBuffer({ length: Math.ceil(duration * sampleRate), numberOfChannels, sampleRate });
+  const start = Math.round(offset * sampleRate);
+  for (let channel = 0; channel < numberOfChannels; channel++) {
     output.copyToChannel(rendered.getChannelData(channel).subarray(start, start + output.length), channel);
   }
   return output;

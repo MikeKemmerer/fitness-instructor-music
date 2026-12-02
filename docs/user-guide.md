@@ -345,7 +345,9 @@ Save it deliberately. The legacy records are not deleted or bulk migrated. There
 is no separate class-setup authoring section at the bottom of Routines.
 
 The walk-in playlist repeats until **Start Announcements** or **Start Routine** is
-pressed. A before-routine loop waits for **Start Routine**. The routine then follows
+pressed. While walk-in plays, the first routine song is prepared in advance,
+including any playback-BPM change, so Start Routine begins without a delay. A
+before-routine loop waits for **Start Routine**. The routine then follows
 its song order and per-song filler rules. Its end enters the after-routine loop, if
 enabled; **Start Walk-out** leaves that loop. Otherwise walk-out starts automatically.
 The walk-out playlist plays once and finishes. All these controls remain in Class
@@ -353,7 +355,9 @@ Mode, including Play/Pause, Next, Previous, Stop, volume and speech ducking.
 
 Within the routine, held filler waits for **Continue**; timed filler advances
 automatically. After pausing use **Resume** first; Continue and phase advance do
-not resume paused music. Next selects the next song, not the next cue.
+not resume paused music. Next selects the next song, not the next cue. Skipping
+into a beatmatched song with Next prepares it again without the beatmatched
+blend, which can take a few seconds.
 
 **Stop** silences playback and returns to the start of the current song, retaining
 the current playlist/phase and queued later phases. During internal filler it

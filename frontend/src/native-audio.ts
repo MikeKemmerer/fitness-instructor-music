@@ -1,4 +1,4 @@
-export const MAX_RUNTIME_PCM_BYTES = 256 * 1024 * 1024;
+export const MAX_RUNTIME_PCM_BYTES = 512 * 1024 * 1024;
 export const RUNTIME_DECODE_TIMEOUT_MS = 30000;
 const sources = new Set<() => Iterable<AudioBuffer>>();
 let reservedBytes = 0;

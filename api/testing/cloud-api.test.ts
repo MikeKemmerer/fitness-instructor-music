@@ -2199,6 +2199,21 @@ describe('cloud configuration and Blob-backed auth (in-process Blob fake, not Az
     await expect(context.auth.authenticate(headers)).resolves.toMatchObject({ session: { expiresAt: session.expiresAt } });
   });
 
+  it('accepts same-origin session reads without Origin and rejects cross-site or foreign ones', async () => {
+    const context = fixture();
+    const api = new CloudApi(context.store, context.env, context.auth.now);
+    const { headers } = await context.login();
+    const read = (change: (copy: Headers) => void) => {
+      const copy = new Headers(headers); copy.delete('origin'); change(copy);
+      return api.handle(request('auth/session', 'GET', copy));
+    };
+    expect((await read(() => {})).status).toBe(200);
+    expect((await read(copy => copy.set('sec-fetch-site', 'same-origin'))).status).toBe(200);
+    expect((await read(copy => copy.set('sec-fetch-site', 'cross-site'))).status).toBe(403);
+    expect((await read(copy => copy.set('sec-fetch-site', 'same-site'))).status).toBe(403);
+    expect((await read(copy => copy.set('origin', 'https://elsewhere.invalid'))).status).toBe(403);
+  });
+
   it('requires the configured Origin on login and fails credentials uniformly', async () => {
     const context = fixture();
     await expect(context.auth.login(new Headers(), { username: 'owner', password: 'bad' })).rejects.toMatchObject({ status: 403 });

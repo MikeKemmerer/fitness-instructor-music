@@ -29,6 +29,19 @@ These are preparation blockers, not routine-save errors: missing beat data and
 filler gaps alone do not make a routine invalid. Runtime preparation owns the
 blocker checks.
 
+Runtime playback decodes stored songs to float32 PCM at 44.1 kHz; there is no
+reduced-sample-rate fallback. Runtime PCM is bounded by `MAX_RUNTIME_PCM_BYTES`
+(512 MiB) across decoded songs, live voices, filler caches and in-flight
+reservations. A tempo render reserves its source copy plus its output, not
+further intermediate copies. Each rendered buffer carries the tempo map
+signature and start offset that produced it; a song voice never plays an
+unrendered or mismatched buffer. When walk-in leads directly to the routine, the
+first routine song is decoded and rendered during walk-in. If memory prevents
+that, walk-in continues and Start Routine reports `audio_memory_limit` instead of
+playing unrendered audio. A manual skip into a song whose planned tempo differs
+from its prepared render, such as a beatmatched song entered without its
+incoming blend, renders it again before it starts.
+
 ## Sweet Fades
 
 `Routine.crossfadeMode?: 'fixed' | 'sweet'` (missing = fixed; API and local stores accept the field). In sweet
