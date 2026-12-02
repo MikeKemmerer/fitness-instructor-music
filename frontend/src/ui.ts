@@ -342,8 +342,9 @@ export function gainSlider(label: string, read: () => number, write: (gain: numb
   const input = element('input'); input.type = 'range'; input.min = '0'; input.max = '125'; input.step = '1';
   const output = element('output', 'gain-percent');
   const warning = element('span', 'muted gain-warning'); warning.setAttribute('role', 'status');
-  // One line: "Track level" + current percent, then the slider filling the remaining width.
-  const wrapper = field(label, input); wrapper.insertBefore(output, input); root.append(wrapper, warning);
+  // The percent stays after the slider in the DOM so it never joins the slider's accessible
+  // name; CSS `order` shows it beside the label on one line.
+  const wrapper = field(label, input); wrapper.append(output); root.append(wrapper, warning);
   const sync = () => {
     const gain = read();
     const percent = Math.round(gain * 100);

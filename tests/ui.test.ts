@@ -3405,8 +3405,8 @@ describe('dedicated playlist workspace', () => {
     expect(fixture.input().value).toBe('Arrival'); expect(selection?.id).toBe(value.id);
     toggle().click(); expect(toggle().getAttribute('aria-expanded')).toBe('true'); expect(editor.hidden).toBe(false);
     const level = fixture.root.querySelector('.gain-control')!.querySelector('label')!;
-    expect(level.children.map(node => node.tag)).toEqual(['span', 'output', 'input']);
-    const [, output, slider] = level.children as [TestElement, TestElement, TestElement];
+    expect(level.children.map(node => node.tag)).toEqual(['span', 'input', 'output']);
+    const [, slider, output] = level.children as [TestElement, TestElement, TestElement];
     expect(output.textContent).toBe('140%');
     slider.value = String(gainToPosition(1)); slider.dispatchEvent(new Event('input'));
     expect(output.textContent).toBe(`${Math.round(sliderGain(1) * 100)}%`); expect(slider.getAttribute('aria-valuetext')).toBe(output.textContent);
