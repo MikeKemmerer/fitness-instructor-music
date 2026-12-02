@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { requiredHostedCaseNames, requiredHostedTests, requiredLocalTests } from './report-policy.mjs';
+import { requiredHostedBrowserTests, requiredHostedCaseNames, requiredHostedTests, requiredLocalTests } from './report-policy.mjs';
 
 function fixture() {
   return { success: true, numFailedTests: 0, numPassedTests: 15, numPendingTests: 4, testResults: [
@@ -63,6 +63,26 @@ test('rejects unrelated skips, failures, missing results and duplicate optional 
     const report = fixture();
     mutate(report);
     assert.throws(() => requiredHostedTests(report));
+  }
+});
+
+test('hosted browser-only results require every hosted case to pass and nothing else', () => {
+  const browserOnly = () => ({ success: true, numFailedTests: 0, numPassedTests: 15, numPendingTests: 0,
+    testResults: [fixture().testResults[0]] });
+  assert.deepEqual(requiredHostedBrowserTests(browserOnly()), { passed: 15, hostedBrowser: 15 });
+  for (const mutate of [
+    report => { report.testResults.push(fixture().testResults[1]); },
+    report => { report.testResults[0].name = '/workspace/tests/other.test.ts'; },
+    report => { report.testResults[0].assertionResults[0].status = 'pending'; report.numPassedTests--; report.numPendingTests++; },
+    report => { report.testResults[0].assertionResults[0].status = 'failed'; },
+    report => { report.testResults[0].assertionResults.pop(); report.numPassedTests--; },
+    report => { report.testResults[0].assertionResults[0].title = 'Requires frontend/dist built with VITE_HOSTED_PILOT=true'; },
+    report => { report.numPassedTests++; },
+    report => { report.success = false; },
+  ]) {
+    const report = browserOnly();
+    mutate(report);
+    assert.throws(() => requiredHostedBrowserTests(report));
   }
 });
 

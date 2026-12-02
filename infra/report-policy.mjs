@@ -18,6 +18,19 @@ export const requiredHostedCaseNames = Object.freeze([
   'session invalidation cancels a pending actual PDF before its delayed font response resolves',
 ]);
 
+const localSentinel = 'Requires frontend/dist built with VITE_HOSTED_PILOT=true';
+const isHostedBrowserFile = name => name.replaceAll('\\', '/').endsWith('/tests/hosted-browser.test.ts');
+
+function hostedBrowserCases(browser) {
+  assert(browser, 'Hosted browser coverage missing.');
+  const names = browser.assertionResults.map(test => test.title);
+  assert.equal(new Set(names).size, names.length, 'Duplicate hosted browser case.');
+  assert(!names.includes(localSentinel), 'Local-only build sentinel in hosted results.');
+  assert(requiredHostedCaseNames.every(name => names.includes(name)), 'Required hosted browser coverage missing.');
+  assert(browser.assertionResults.every(test => test.status === 'passed'), 'Hosted browser case did not pass.');
+  return names.length;
+}
+
 export function requiredHostedTests(report) {
   assert.equal(report.success, true, 'Hosted tests failed.');
   assert.equal(report.numFailedTests, 0, 'Hosted test failures.');
@@ -37,20 +50,27 @@ export function requiredHostedTests(report) {
   assert.equal(executed, report.numPassedTests, 'Incomplete test report.');
   assert.equal(report.numPendingTests, 4, 'Unexpected skipped count.');
   assert.deepEqual(optional.sort(), expected.sort(), 'Missing or duplicate optional cases.');
-  const browser = report.testResults.find(file => file.name.replaceAll('\\', '/').endsWith('/tests/hosted-browser.test.ts'));
-  assert(browser, 'Hosted browser coverage missing.');
-  const names = browser.assertionResults.map(test => test.title);
-  assert.equal(new Set(names).size, names.length, 'Duplicate hosted browser case.');
-  assert(!names.includes('Requires frontend/dist built with VITE_HOSTED_PILOT=true'), 'Local-only build sentinel in hosted results.');
-  assert(requiredHostedCaseNames.every(name => names.includes(name)), 'Required hosted browser coverage missing.');
-  assert(browser.assertionResults.every(test => test.status === 'passed'), 'Hosted browser case did not pass.');
-  return { passed: executed, skipped: optional.length, optionalPrivateTests: optional, hostedBrowser: browser.assertionResults.length };
+  const hostedBrowser = hostedBrowserCases(report.testResults.find(file => isHostedBrowserFile(file.name)));
+  return { passed: executed, skipped: optional.length, optionalPrivateTests: optional, hostedBrowser };
+}
+
+// Verify runs only the hosted browser file against the hosted build; local-vitest already runs the rest of the suite.
+export function requiredHostedBrowserTests(report) {
+  assert.equal(report.success, true, 'Hosted browser tests failed.');
+  assert.equal(report.numFailedTests, 0, 'Hosted browser test failures.');
+  assert.equal(report.numPendingTests, 0, 'Hosted browser case skipped.');
+  assert.equal(report.testResults.length, 1, 'Hosted browser run must contain only the hosted browser file.');
+  const [browser] = report.testResults;
+  assert(isHostedBrowserFile(browser.name), 'Hosted browser coverage missing.');
+  const hostedBrowser = hostedBrowserCases(browser);
+  assert.equal(hostedBrowser, report.numPassedTests, 'Incomplete test report.');
+  return { passed: report.numPassedTests, hostedBrowser };
 }
 
 export function requiredLocalTests(report) {
-  const browser = report.testResults.find(file => file.name.replaceAll('\\', '/').endsWith('/tests/hosted-browser.test.ts'));
+  const browser = report.testResults.find(file => isHostedBrowserFile(file.name));
   assert(browser, 'Local hosted-build discriminator missing.');
-  const sentinel = 'Requires frontend/dist built with VITE_HOSTED_PILOT=true';
+  const sentinel = localSentinel;
   const names = browser.assertionResults.map(test => test.title);
   assert.equal(names.filter(name => name === sentinel).length, 1, 'Local build sentinel missing or duplicated.');
   assert.equal(new Set(names).size, names.length, 'Duplicate local hosted case.');

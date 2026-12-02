@@ -10,8 +10,9 @@ part of verification or release.
 
 ### Remote CI
 
-[Verify](../.github/workflows/verify.yml) runs on pull requests, pushes and manual
-dispatch, using a GitHub-hosted Ubuntu runner and Node 22.23.2. Root, frontend and
+[Verify](../.github/workflows/verify.yml) runs on pull requests, pushes to `master`
+and manual dispatch (feature-branch pushes rely on their pull request run), using a
+GitHub-hosted Ubuntu runner and Node 22.23.2. Root, frontend and
 API use separate `npm ci` lockfiles. No dependency/build/browser cache is uploaded
 or restored. Chromium and its OS libraries, FFmpeg/ffprobe and the runner's
 OpenSSL/tar support synthetic tests. Existing pinned public codec assets and
@@ -19,14 +20,16 @@ corresponding source remain mandatory; no runtime codec download or core upgrade
 
 [The runner](verify-azure-only.mjs) runs typechecks, a fresh API build and the
 complete API/security suites, local build/privacy/full root tests, full existing
-Playwright suite, an isolated hosted build, full hosted root tests, infra tests
+Playwright suite, an isolated hosted build, the hosted browser tests against it, infra tests
 and fresh API staging, sequentially. Vitest has one thread worker and no file
 parallelism; Playwright has one worker, no retries and forbids focused tests.
-Hosted artifacts use `HOSTED_TEST_DIST`; source fixtures keep
+Hosted artifacts use `HOSTED_TEST_DIST`, which only `tests/hosted-browser.test.ts`
+reads, so the hosted gate runs that file alone; source fixtures keep
 `VITE_HOSTED_PILOT=false`. Worker markers discriminate both modes. The hosted
 policy requires every existing named case plus all newly registered cases to
-pass, not exactly 15. Only the four named private opt-in comparisons may skip;
-local mode additionally defers hosted cases with their exact build sentinel.
+pass, not exactly 15, and no other file or skip. In the full local run only the four
+named private opt-in comparisons may skip, plus the hosted cases deferred with their
+exact build sentinel.
 The historical migration-handler opt-in remains disabled in infra tests.
 
 The complete existing browser suite contains desktop/mobile viewport and touch

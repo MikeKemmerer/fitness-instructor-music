@@ -32,6 +32,8 @@ test('plans serial fresh builds with hosted artifact isolation and no local brow
   const hosted = ci.find(gate => gate.name === 'hosted-vitest');
   assert.equal(hosted.env.HOSTED_TEST_DIST, '/reports/hosted');
   assert.equal(hosted.env.VITE_HOSTED_PILOT, undefined);
+  assert(hosted.args.includes('tests/hosted-browser.test.ts'));
+  assert(!ci.find(gate => gate.name === 'local-vitest').args.some(arg => arg.startsWith('tests/')));
   for (const name of ['api', 'security', 'local-vitest', 'hosted-vitest']) {
     const args = ci.find(gate => gate.name === name).args;
     assert(args.includes('--maxWorkers=1') && args.includes('--no-file-parallelism'));

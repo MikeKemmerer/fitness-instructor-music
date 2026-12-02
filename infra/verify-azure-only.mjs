@@ -5,7 +5,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { childEnvironment, combineReports, readArtifact, validateApiArtifact, validateArtifact } from './deploy.mjs';
-import { requiredHostedTests, requiredLocalTests } from './report-policy.mjs';
+import { requiredHostedBrowserTests, requiredLocalTests } from './report-policy.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -76,7 +76,8 @@ export function verificationPlan({ ci, npmCli, reports }) {
     ] : []),
     gate('hosted-build', [npmCli, '--prefix', 'frontend', 'run', 'build', '--', '--outDir', hostedDirectory], { VITE_HOSTED_PILOT: 'true' }),
     ...(ci ? [
-      gate('hosted-vitest', [...vitest, `--outputFile.json=${report('hosted-vitest')}`], { HOSTED_TEST_DIST: hostedDirectory }),
+      gate('hosted-vitest', [...vitest, 'tests/hosted-browser.test.ts', `--outputFile.json=${report('hosted-vitest')}`],
+        { HOSTED_TEST_DIST: hostedDirectory }),
     ] : []),
     gate('source-privacy', [npmCli, 'run', 'check:privacy']),
     gate('infra', ['--test', '--test-concurrency=1', ...readdirSync(resolve(root, 'infra'))
@@ -225,7 +226,7 @@ async function main() {
   let artifact, screenshots;
   if (ci) {
     tests.local = requiredLocalTests(readReport('local-vitest'));
-    tests.hosted = requiredHostedTests(readReport('hosted-vitest'));
+    tests.hosted = requiredHostedBrowserTests(readReport('hosted-vitest'));
     tests.playwright = requiredPlaywrightTests(readReport('playwright'));
     const sourceFiles = new Map(['host.json', 'package.json', 'package-lock.json', 'dist/functions.cjs']
       .map(name => [name, readFileSync(resolve(root, 'api', name))]));
