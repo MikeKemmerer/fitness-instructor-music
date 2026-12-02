@@ -850,6 +850,7 @@ test('filler audition and playback-only class view work in portrait and landscap
   await expect(progress).toHaveAttribute('aria-valuenow', position!);
   for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1280, height: 900 }]) {
     await page.setViewportSize(viewport);
+    if (viewport.width <= 900) await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeHidden();
     await expect(waveform).toBeVisible();
     const waveBounds = await waveform.boundingBox();
     const progressBounds = await progress.boundingBox();
