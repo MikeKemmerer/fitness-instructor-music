@@ -1787,7 +1787,11 @@ composition = createClassComposition({
   source: () => cloudSelection ? 'household' : 'local', selection: () => selectedClass,
   busy: () => editorBusy || transportOperation.pending || shell.classList.contains('class-mode'),
   recordings: fillerLibrary.choices, message: notify, managePlaylists: openClassMusic,
-  importPlaylist: limit => playlistEditor!.importPlex(limit),
+  editPlaylist: reference => {
+    if (!playlistEditor || editorBusy || transportOperation.pending) return;
+    openClassMusic(); void playlistEditor.openPlaylist(reference);
+  },
+  knownMedia: () => ({ ...cloudEnvelope?.media, ...draftMedia }),
   editable: canEdit,
   adoptMedia: media => { Object.assign(draftMedia, media); },
   changed: () => { dirty = true; draftGeneration++; refreshDraft(false, false); },

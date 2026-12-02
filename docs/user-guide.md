@@ -33,8 +33,16 @@ There is no separate class name or Save class setup step.
 ### Playlists And Uploaded Audio
 
 The **Playlists** workspace edits reusable music lists independently of Routines.
-It has a matching header, chooser, Undo/Redo, Save and Close workflow. Song rows
-show their number, duration, preview controls and level slider. Playlist editing
+The playlist list is the main view: a compact toolbar has search, **Refresh
+playlists**, **Import from Plex** (Plex mark with an import arrow), **New music
+playlist**, a sort picker (**Name A–Z** or **Recently saved**) and, for hosted
+owners/editors, a **Show playlists** filter (All / Cloud / Local). The sort and
+filter choice is remembered on this device. Tap a playlist row to expand its
+editor inline below the row; tap the row again to fold it away without closing
+it. Toolbar buttons are icon-only with a hover tooltip and the same accessible
+name. The editor has Undo/Redo, Save and Close. Song rows show their number,
+duration, preview controls, move up/down (or drag the handle) and a one-line
+**Track level** slider with its percentage beside the label. Playlist editing
 has no class phases, cues, filler, cue beeps or BPM controls; existing stored BPM
 is retained. Save commits locally before attempting Cloud synchronization. Pending
 saves and later unsaved edits remain distinct. Editing a playlist never silently
@@ -241,14 +249,14 @@ their BPM. Playlists do not expose BPM editing; existing known values, including
 legacy 100 BPM, are retained. Library BPM metadata can be edited in Uploaded audio
 for future selections without changing existing saved snapshots.
 
-Content-level sliders run **0-125%**, with the percentage underneath. 100% is unity;
+Content-level sliders run **0-125%**, with the percentage shown beside the label. 100% is unity;
 the normal color transitions toward red above 100%. This is linear amplitude, not
 perceived loudness. A stored legacy value above 125% remains audible at its actual
 stored value and visibly warned, not silently reduced. Moving its slider explicitly
 sets a new value at or below 125%; that content edit can be undone. These controls
-cover routine songs, default/custom/announcement filler, playlist songs
-and adopted walk-in/out songs. Adjust adopted song levels directly in their Routine
-phase section; these edits do not change the reusable source playlist.
+cover routine songs, default/custom/announcement filler and playlist songs.
+Walk-in/out song levels come from the adopted playlist: change them on
+**Playlists**, then use **Refresh playlists** in the Routine phase to adopt them.
 
 Full-track BS.1770/EBU R128 measurement is separate from the new recommendation:
 reference **-8 LUFS**, with a **+/-3 LU deadband (-11 to -5 LUFS, inclusive)**. Normal material
@@ -317,13 +325,18 @@ stale-revision conflict. No separate setup reference needs updating.
    is retained if you re-enable it during this editing session. Before/after phase
    groups share spacing and are separated from the Routine name field.
 3. In each music section, choose a saved **Music playlist**. Arrival and departure
-   can use completely different songs and ordering. **Manage music playlists**
-   navigates to the dedicated **Playlists** workspace.
-   Create/save a playlist there, return to Routines, then **Refresh playlists** and
-   select it. Adoption copies its current saved songs and levels into this Routine.
-   Later library edits do not change this copy; explicitly reselect and Save to adopt
-   a new version. Each adopted song has a level slider with its percentage below;
-   changing that level edits this Routine only and is covered by its Undo/Redo.
+   can use completely different songs and ordering. The section only views the
+   choice: the playlist picker, **Refresh playlists**, an edit link and a read-only
+   song list (title, artist, duration). There are no import or level controls here.
+   With no playlist chosen, **Manage music playlists** opens the dedicated
+   **Playlists** workspace; once chosen, **Edit order in Playlists** opens that
+   workspace with the playlist expanded. Create/save a playlist there, return to
+   Routines, then **Refresh playlists** and select it. Adoption copies its current
+   saved songs and levels into this Routine. Later library edits do not change this
+   copy until you press **Refresh playlists** (which reloads the list and brings in
+   the latest saved version of a linked playlist) or reselect it, then Save.
+   If walk-in and walk-out use the same playlist, a notice reminds you that changing
+   its order affects both; it disappears when the choices differ.
    An enabled playlist without a selection blocks Save/preparation.
 4. Each enabled filler section has independent sound, level and tempo controls
    where applicable. Pre/post-routine filler holds until the instructor advances.
@@ -374,7 +387,7 @@ requires leaving it, but operating a prepared class does not.
 
 ## 4. Settings, Share And Close
 
-**Reusable playlists:** Playlists > New music playlist (or open a saved row).
+**Reusable playlists:** Playlists > New music playlist (or tap a saved row to expand it).
 Name it, use **Add track** to import or select uploaded audio, reorder/repeat/remove
 entries and set levels. Rows show duration and independent preview controls;
 the playlist has no choreography controls. The same metadata-first and
