@@ -507,10 +507,17 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
       await browserExpect.poll(activeVoices).toBe(1);
       const requests = calls.filter(call => call.path.startsWith('/api/media/')).length;
       await picker.getByRole('button', { name: 'Add selected audio', exact: true }).click();
+      const cues = cold.getByRole('dialog', { name: 'Choose saved cues', exact: true });
+      await browserExpect(cues.getByRole('combobox')).toHaveValue('');
+      await browserExpect(cues.getByRole('combobox').locator('option')).toHaveCount(2);
+      await cues.getByRole('button', { name: 'Add selected audio', exact: true }).click();
       await browserExpect(picker).toHaveCount(0); await browserExpect(cold.locator('details[data-track-id]')).toHaveCount(1);
       await browserExpect.poll(activeVoices).toBe(0);
       expect(calls.filter(call => call.path.startsWith('/api/media/'))).toHaveLength(requests);
-      expect(calls.slice(start).filter(call => call.method !== 'GET')).toEqual([]);
+      expect(calls.slice(start).filter(call => call.method !== 'GET')).toEqual([
+        { path: `/api/library/songs/${downloads[0]!.path.split('/')[3]}/metadata`, method: 'PUT', status: 200 },
+        { path: '/api/routines/cue-sets', method: 'POST', status: 200 },
+      ]);
       await cold.getByRole('button', { name: 'Save', exact: true }).click();
       await browserExpect.poll(async () => (await workingCopies(cold))[0]?.pendingCloud).toBe(false);
       const copy = (await workingCopies(cold))[0]!;
@@ -689,6 +696,9 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await library.getByRole('checkbox', { name: 'Local', exact: true }).check();
     await library.getByRole('checkbox', { name: 'Cloud', exact: true }).uncheck();
     await library.getByRole('checkbox', { name: 'Draft', exact: true }).check();
+    await browserExpect(library.getByRole('button', { name: 'Open Cached draft', exact: true })).toHaveCount(0);
+    await library.getByRole('checkbox', { name: 'Cloud', exact: true }).check();
+    await browserExpect(library.getByRole('button', { name: 'Open Cached draft', exact: true })).toHaveCount(1);
     await library.getByRole('button', { name: 'Open Cached draft', exact: true }).click();
     await browserExpect(page.locator('#panel-edit .routine-name-field').getByRole('textbox', { name: 'Routine name', exact: true })).toHaveValue('Cached draft');
     const selectedCopy = (await workingCopies(page)).find(copy => copy.envelope.routine.name === 'Cached draft')!;
