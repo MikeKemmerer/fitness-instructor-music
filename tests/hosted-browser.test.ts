@@ -13,7 +13,18 @@ import { BlobConflict, type BlobStore, type StoredBlob } from '../api/src/cloud/
 import { CLOUD_SESSION_DURATION_MS } from '../shared/cloud-contract';
 import type { FillerRecording } from '../shared/routine';
 import type { PlaylistWorkingCopy, RoutineWorkingCopy } from '../frontend/src/offline';
-import { gainToPosition } from '../frontend/src/ui';
+// Gain sliders are linear: the slider position is the percentage.
+const gainToPosition = (gain: number) => Math.round(gain * 100);
+
+// Phase sections and Library sections are shared disclosures that start collapsed.
+async function openPhaseSection(region: Locator) {
+  const details = region.locator('details.phase-disclosure');
+  if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator(':scope > summary').click();
+}
+async function openLibrarySection(page: Page, name: 'Playlists' | 'Songs' | 'Fillers') {
+  const details = page.locator('#panel-playlists > details.track-section').filter({ has: page.locator(':scope > summary', { hasText: name }) });
+  if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator(':scope > summary').click();
+}
 
 const dist = process.env.HOSTED_TEST_DIST ? resolve(process.env.HOSTED_TEST_DIST)
   : fileURLToPath(new URL('../frontend/dist/', import.meta.url));
@@ -852,7 +863,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
   test('playlist saved queue survives reload and reconnect uploads only saved content without replacing a routine or later unsaved edits', () => withHosted(async ({ page, context, calls }) => {
     page.on('dialog', dialog => dialog.accept()); await login(page); await demo(page); await upload(page); await ready(page);
     const routinePointers = await activeRoutinePointers(page); const routineCopies = await workingCopies(page);
-    await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
     const panel = page.locator('#panel-playlists');
     await panel.getByRole('button', { name: 'New music playlist', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Saved lobby');
@@ -868,7 +879,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const pending = (await playlistWorkingCopies(page))[0]!; expect(pending.cloudBaseRevision).toBeNull(); expect(pending.pendingCloud).toBe(true);
     await panel.getByRole('button', { name: 'Close playlist', exact: true }).click();
     await browserExpect(panel.getByRole('button', { name: 'New music playlist', exact: true })).toBeVisible();
-    await page.reload(); await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+    await page.reload(); await page.getByRole('tab', { name: 'Library', exact: true }).click();
     await panel.getByRole('button', { name: 'Open Saved lobby', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Unsaved lobby changes');
     const beforeResume = calls.length; await context.setOffline(false);
@@ -899,7 +910,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
   test('class authors prepare cold drafts and players restore exact published setups after source republish offline', () => withHosted(async ({ page, browser, origin, calls }) => {
     page.on('dialog', dialog => dialog.accept());
     await login(page, 'editor'); await demo(page); await upload(page);
-    await page.getByRole('tab', { name: 'Playlists', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
     const panel = page.locator('#panel-playlists');
     await panel.getByRole('button', { name: 'New music playlist', exact: true }).click();
     await panel.getByLabel('Playlist name', { exact: true }).fill('Shared lobby');
@@ -915,11 +926,13 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const sequence = page.getByRole('region', { name: 'Class sequence', exact: true });
     await sequence.getByRole('checkbox', { name: 'Walk-in music', exact: true }).check();
     const arrival = page.getByRole('region', { name: 'Walk-in music', exact: true });
+    await openPhaseSection(arrival);
     await browserExpect(arrival.getByRole('combobox', { name: 'Music playlist', exact: true }).locator('option')).toHaveCount(2);
     await arrival.getByRole('combobox', { name: 'Music playlist', exact: true }).selectOption({ label: 'Shared lobby / Cloud / Draft' });
     await sequence.getByRole('checkbox', { name: 'Pre-routine filler', exact: true }).check();
     await sequence.getByRole('checkbox', { name: 'Post-routine filler', exact: true }).check();
     await sequence.getByRole('checkbox', { name: 'Walk-out music', exact: true }).check();
+    await openPhaseSection(page.getByRole('region', { name: 'Walk-out music', exact: true }));
     await page.getByRole('region', { name: 'Walk-out music', exact: true })
       .getByRole('combobox', { name: 'Music playlist', exact: true }).selectOption({ label: 'Shared lobby / Cloud / Draft' });
     await browserExpect(sequence.getByRole('checkbox', { checked: true })).toHaveCount(4);
@@ -1108,8 +1121,8 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
 
   test('uploaded audio manager serially uploads songs, edits catalog-only metadata and contains mobile actions', () => withHosted(async ({ page, calls }) => {
     await login(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const manager = page.locator('.media-library');
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    const manager = page.locator('.media-library[data-kind="song"]');
     const start = calls.length;
     await manager.locator('summary').first().click();
     await browserExpect(manager.getByRole('button', { name: 'Refresh audio', exact: true })).toBeEnabled();
@@ -1120,7 +1133,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     ]);
     await manager.getByRole('button', { name: 'Upload tracks', exact: true }).click();
     await browserExpect(manager.locator('.media-status')).toHaveText('Upload batch completed.');
-    await browserExpect(manager.locator('.media-row:not(.media-heading)')).toHaveCount(2);
+    await browserExpect(manager.locator('.media-row')).toHaveCount(2);
     const row = manager.locator('.media-row').filter({ hasText: 'House-one.wav' });
     await row.getByRole('button', { name: 'Edit audio metadata', exact: true }).click();
     const dialog = manager.getByRole('dialog', { name: 'Edit audio metadata', exact: true });
@@ -1148,7 +1161,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await browserExpect.poll(() => calls.slice(start).filter(call => call.method === 'DELETE').map(call => call.status)).toEqual([503]);
     await browserExpect(deletion.getByRole('button', { name: 'Delete audio', exact: true })).toBeDisabled();
     await deletion.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await browserExpect(manager.locator('.media-row:not(.media-heading)')).toHaveCount(2);
+    await browserExpect(manager.locator('.media-row')).toHaveCount(2);
     const removed = calls.slice(start).find(call => call.method === 'DELETE')!;
     expect((await page.request.get(`${removed.path}/metadata`)).status()).toBe(200);
   }));
@@ -1156,10 +1169,10 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
   test('cold Prepare preserves playing audio on failure, then a fresh local draft reuses the referenced exact ID without filler allocation', () => withHosted(async ({ page, browser, origin, calls, expire }) => {
     page.on('dialog', dialog => dialog.accept());
     await login(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
     const library = page.getByRole('region', { name: 'Filler library', exact: true });
-    const manager = page.locator('.media-library');
-    await manager.locator('summary').first().click(); await manager.getByRole('tab', { name: 'Fillers', exact: true }).click();
+    const manager = page.locator('.media-library[data-kind="filler"]');
+    await manager.locator('summary').first().click();
     await manager.getByLabel('Choose audio files', { exact: true }).setInputFiles({ name: 'UserFiller.wav', mimeType: 'audio/wav', buffer: fillerWav() });
     await manager.getByRole('button', { name: 'Upload fillers', exact: true }).click();
     await browserExpect(manager.locator('.media-status')).toHaveText('Upload batch completed.');
@@ -1243,9 +1256,9 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const probe = (target: Page) => target.evaluate(() => (window as unknown as { fillerProbe: { starts: number; stops: number } }).fillerProbe);
     const library = (target: Page) => target.getByRole('region', { name: 'Filler library', exact: true });
     await observe(page); await login(page); await demo(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const manager = page.locator('.media-library');
-    await manager.locator('summary').first().click(); await manager.getByRole('tab', { name: 'Fillers', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
+    const manager = page.locator('.media-library[data-kind="filler"]');
+    await manager.locator('summary').first().click();
     const writesBefore = calls.filter(call => call.method === 'POST').length;
     await manager.getByLabel('Choose audio files', { exact: true }).setInputFiles({ name: 'UserFiller.wav', mimeType: 'audio/wav', buffer: wav });
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(writesBefore);
@@ -1276,8 +1289,8 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await author.getByRole('tab', { name: 'Routines', exact: true }).click();
     await author.getByRole('button', { name: 'New routine', exact: true }).click();
     await browserExpect(author.getByRole('combobox', { name: 'Filler sound', exact: true }).locator('option').filter({ hasText: /^UserFiller \(1 s\)$/ })).toHaveCount(1);
-    await author.getByRole('tab', { name: 'Settings', exact: true }).click();
-    await author.locator('.media-library > summary').click();
+    await author.getByRole('tab', { name: 'Library', exact: true }).click();
+    await author.locator('.media-library[data-kind="filler"] > summary').click();
     await browserExpect(library(author).getByRole('button', { name: 'Refresh filler library', exact: true })).toBeEnabled();
     await library(author).getByRole('combobox', { name: 'Custom recordings', exact: true }).selectOption({ label: 'UserFiller (1 s)' });
     await browserExpect(library(author).getByLabel('Recording BPM', { exact: true })).toHaveValue('120');
@@ -1313,7 +1326,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await page.getByRole('slider', { name: 'Seek current song', exact: true }).press('End');
     await browserExpect(page.locator('.playing-title')).toHaveText('Filler');
     const playing = await probe(page);
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await page.getByRole('tab', { name: 'Library', exact: true }).click();
     await browserExpect(library(page).getByRole('button', { name: 'Refresh filler library', exact: true })).toBeEnabled();
     await library(page).getByRole('combobox', { name: 'Custom recordings', exact: true }).selectOption({ label: 'UserFiller (1 s)' });
     await manager.getByRole('button', { name: 'Delete audio', exact: true }).click();
@@ -1335,7 +1348,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const player = await device.newPage();
     await observe(player); await login(player, 'player');
     const playerStart = calls.length;
-    await player.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await player.getByRole('tab', { name: 'Library', exact: true }).click();
     await browserExpect(library(player)).toBeHidden();
     await player.getByRole('tab', { name: 'Routines', exact: true }).click();
     await player.getByRole('button', { name: 'Refresh cloud', exact: true }).click();

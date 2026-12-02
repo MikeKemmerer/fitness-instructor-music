@@ -678,6 +678,32 @@ describe('uploaded audio management HTTP (synthetic Blob store)', () => {
     expect((await api.handle(request(`library/songs/${asset.id}/metadata`, 'PUT', atRevision(headers, 0), input))).status).toBe(400);
   });
 
+  it('round-trips library analysis fields, clears absent ones and keeps revision checks', async () => {
+    const { api, headers, asset } = await managementFixture();
+    const path = `library/songs/${asset.id}`;
+    await api.handle(request(`${path}/intake`, 'PUT', atRevision(headers, 0), { filename: 'Original.wav', duration: 61 }));
+    const analysis = { bpm: 128, firstBeat: 0.4, gain: 1.25, loudnessLufs: -14.2, peakDbfs: -0.8, analyzedAt: '2026-12-01T10:00:00.000Z' };
+    const saved = await api.handle(request(`${path}/metadata`, 'PUT', atRevision(headers, 1), { title: 'T', artist: 'A', ...analysis }));
+    expect(saved.status).toBe(200);
+    const expected = { revision: 2, title: 'T', artist: 'A', ...analysis, filename: 'Original.wav', duration: 61 };
+    expect(JSON.parse(String(saved.body))).toEqual({ metadata: expected });
+    expect(JSON.parse(String((await api.handle(request('library/songs', 'GET', headers))).body)).items[0].metadata).toEqual(expected);
+    expect((await api.handle(request(`${path}/metadata`, 'PUT', atRevision(headers, 1), { title: 'T', artist: 'A' }))).status).toBe(412);
+    const cleared = await api.managed.put(atRevision(headers, 2), 'song', asset.id, { title: 'T', artist: 'A', gain: 1 });
+    expect(cleared.metadata).toEqual({ revision: 3, title: 'T', artist: 'A', gain: 1, filename: 'Original.wav', duration: 61 });
+  });
+
+  it.each([{ firstBeat: -1 }, { firstBeat: 61 }, { firstBeat: '1' }, { gain: 1.51 }, { gain: -0.1 }, { gain: null },
+    { loudnessLufs: 1 }, { loudnessLufs: -71 }, { peakDbfs: 21 }, { peakDbfs: -151 }, { analyzedAt: 'yesterday' },
+    { analyzedAt: '2026-12-01' }, { analyzedAt: 5 }, { unknown: 1 }])('rejects invalid analysis %j without persisting', async change => {
+    const { api, headers, asset, store } = await managementFixture();
+    const path = `library/songs/${asset.id}`;
+    await api.handle(request(`${path}/intake`, 'PUT', atRevision(headers, 0), { filename: 'Original.wav', duration: 61 }));
+    const before = store.blobs.get(`library/metadata/song/${asset.id}`);
+    expect((await api.handle(request(`${path}/metadata`, 'PUT', atRevision(headers, 1), { title: '', artist: '', ...change }))).status).toBe(400);
+    expect(store.blobs.get(`library/metadata/song/${asset.id}`)).toEqual(before);
+  });
+
   it('requires canonical quoted metadata revisions, accepts bounds and rejects oversized JSON', async () => {
     const { api, headers, asset } = await managementFixture();
     const path = `library/songs/${asset.id}/metadata`;

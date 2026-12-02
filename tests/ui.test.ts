@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activateAppUpdate, checkForAppUpdate, createClassMode, createTransportOperation, cueAtSeconds, gainSlider, gainToPosition, nextMoveCountdown, positionToGain, transientText, watchOfflineShell } from '../frontend/src/ui';
+import { activateAppUpdate, checkForAppUpdate, createClassMode, createTransportOperation, cueAtSeconds, gainSlider, nextMoveCountdown, numberStepper, sectionDisclosure, switchControl, transientText, watchOfflineShell } from '../frontend/src/ui';
 
-// The gain slider's own position is on a log/exponential taper with integer (1-step) positions,
-// so round-tripping a target gain through it doesn't reproduce the target exactly.
-function sliderGain(target: number): number { return positionToGain(gainToPosition(target)); }
+// The gain slider is linear: its position is the percentage, so a gain round-trips to the nearest percent.
+function gainToPosition(target: number): number { return Math.round(target * 100); }
+function sliderGain(target: number): number { return gainToPosition(target) / 100; }
 import { fillerControls, fillerSoundLabel } from '../frontend/src/filler-controls';
 import { createRoutineSave, sameSavedContent } from '../frontend/src/routine-save';
 import { createAudioLibraryPicker } from '../frontend/src/audio-library-picker';
@@ -140,7 +140,7 @@ const mocks = vi.hoisted(() => ({
   storeTrack: vi.fn(), removeTrack: vi.fn(), createDemoRoutine: vi.fn(), getReadiness: vi.fn(), renderEditor: vi.fn(),
   listFillerRecordings: vi.fn(), addFillerRecording: vi.fn(), removeFillerRecording: vi.fn(),
   cacheFillerRecording: vi.fn(), getFillerRecordingBlob: vi.fn(),
-  listMusicPlaylists: vi.fn(), getMusicPlaylist: vi.fn(), saveMusicPlaylist: vi.fn(), cacheMusicPlaylist: vi.fn(), deleteMusicPlaylist: vi.fn(),
+  listMusicPlaylists: vi.fn(), listPlaylistCatalog: vi.fn(), getMusicPlaylist: vi.fn(), saveMusicPlaylist: vi.fn(), cacheMusicPlaylist: vi.fn(), deleteMusicPlaylist: vi.fn(),
   getPlaylistWorkingCopy: vi.fn(), listPlaylistWorkingCopies: vi.fn(), savePlaylistWorkingCopy: vi.fn(),
   listMusicPlaylistPublications: vi.fn(), listCachedMusicPlaylists: vi.fn(), getCachedMusicPlaylist: vi.fn(),
   getActivePlaylistSelection: vi.fn(), setActivePlaylistSelection: vi.fn(), clearActivePlaylistSelection: vi.fn(),
@@ -508,8 +508,10 @@ describe('unified routine controls', () => {
     composition.sync();
     for (const [root, title] of [[composition.beforeTracks, 'Arrival'], [composition.afterTracks, 'Exit']] as const) {
       const phase = root as unknown as TestElement;
-      expect(phase.querySelectorAll('.gain-control')).toHaveLength(0);
-      expect(phase.querySelectorAll('input').some(input => input.type === 'range' || input.type === 'file')).toBe(false);
+      // Only the phase volume slider remains: no per-track levels, file import or Plex import.
+      expect(phase.querySelectorAll('.gain-control')).toHaveLength(1);
+      expect(phase.querySelectorAll('input').filter(input => input.type === 'range')).toHaveLength(1);
+      expect(phase.querySelectorAll('input').some(input => input.type === 'file')).toBe(false);
       expect(phase.querySelectorAll('button').some(button => [t('importFromPlex'), t('plexFromPlaylist')].includes(button.title))).toBe(false);
       const items = phase.querySelector('.phase-track-list')!.querySelectorAll('li');
       expect(items).toHaveLength(1); expect(items[0]!.querySelector('.phase-track-title')!.textContent).toBe(title);
@@ -794,7 +796,7 @@ describe('unified audio picker', () => {
 describe('uploaded audio manager', () => {
   beforeEach(() => { vi.clearAllMocks(); nodes.length = 0; stubDocument(); vi.stubGlobal('window', new EventTarget()); });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-  async function harness() {
+  async function harness(kind: 'song' | 'filler' = 'song', scan?: (trackId: string, duration: number) => Promise<import('../frontend/src/library-analysis').LibraryAnalysis>) {
     vi.spyOn(cloudState, 'getCloudContext').mockReturnValue({ access: 'online', expiresAt: Date.now() + 3600_000,
       user: { id: 'author', username: 'author', role: 'editor', authVersion: 1 } });
     vi.spyOn(cloudState, 'getCloudRole').mockReturnValue('editor');
@@ -808,7 +810,7 @@ describe('uploaded audio manager', () => {
     const cloud = {
       managedPage: vi.fn(async (_kind: 'song' | 'filler', _cursor?: string, _transfer?: Transfer): Promise<ManagedAudioPage> => ({ items: [structuredClone(item)] })),
       libraryMetadata: vi.fn(async (): Promise<LibraryMetadata> => ({ revision: 3, title: '<Accepted title>', artist: 'Accepted artist', bpm: 132 })),
-      putLibraryMetadata: vi.fn(async (_kind: string, _id: string, revision: number, value: Pick<LibraryMetadata, 'title' | 'artist' | 'bpm'>) => ({ ...value, revision: revision + 1 })),
+      putLibraryMetadata: vi.fn(async (_kind: string, _id: string, revision: number, value: Pick<LibraryMetadata, 'title' | 'artist'> & Partial<LibraryMetadata>) => ({ ...value, revision: revision + 1 })),
       libraryUsage: vi.fn(async () => ({ references: [] as import('../shared/cloud-contract').LibraryUsagePage['references'], complete: true })),
       deleteLibraryItem: vi.fn(async (): Promise<import('../shared/cloud-contract').LibraryDeleteResult> => ({ deleted: true, bytesRetained: true })),
       downloadTracks: vi.fn(async (_tracks: Track[], _media: CloudRoutine['media'], _transfer: Transfer) => {}),
@@ -827,11 +829,11 @@ describe('uploaded audio manager', () => {
     let busy = false;
     const localUsage = vi.fn(async () => ({ references: [] as import('../shared/cloud-contract').LibraryUsagePage['references'], complete: true }));
     const beforePreview = vi.fn(); const changed = vi.fn(); const catalog = vi.fn();
-    const manager = createMediaLibrary({ hosted: true, cloud: cloud as unknown as ReturnType<typeof createCloudLibrary>, preview,
+    const manager = createMediaLibrary({ kind, scan, hosted: true, cloud: cloud as unknown as ReturnType<typeof createCloudLibrary>, preview,
       known: () => [], busy: () => busy, working: value => { busy = value; }, visible: () => true, beforePreview, changed, catalog, localUsage });
     const root = manager.element as unknown as TestElement;
     root.open = true; root.dispatchEvent(new Event('toggle'));
-    await vi.waitFor(() => expect(root.querySelectorAll('.media-row')).toHaveLength(2));
+    await vi.waitFor(() => expect(root.querySelectorAll('.media-row')).toHaveLength(1));
     await vi.waitFor(() => expect(busy).toBe(false));
     const button = (label: string, within = root) => within.querySelectorAll('button').find(node => node.title === label)!;
     const dialog = () => root.querySelector('dialog')!;
@@ -844,12 +846,39 @@ describe('uploaded audio manager', () => {
     const setup = await harness();
     expect(setup.cloud.downloadTracks).not.toHaveBeenCalled();
     expect(mocks.getTrackBlob).toHaveBeenCalledWith('library-asset-manager');
-    const cells = setup.root.querySelectorAll('.media-cell');
-    expect(cells.map(cell => cell.textContent)).toEqual([t('unknownValue'), '<House song>', '<Artist>', t('unknownValue'), t('unknownValue')]);
-    expect(cells.every(cell => cell.children.length === 0)).toBe(true);
+    expect(setup.root.querySelector('.media-title')!.textContent).toBe('<House song>');
+    expect(setup.root.querySelectorAll('.media-fact').map(fact => fact.textContent)).toEqual(['<Artist>', t('unknownDuration')]);
+    expect(setup.root.querySelectorAll('.media-fact').every(cell => cell.children.length === 0)).toBe(true);
     const search = setup.root.querySelectorAll('input').find(node => node.type === 'search')!;
     search.value = 'no match'; search.dispatchEvent(new Event('input'));
-    expect(setup.root.querySelectorAll('.media-cell')).toHaveLength(0); expect(setup.cloud.managedPage).toHaveBeenCalledOnce();
+    expect(setup.root.querySelectorAll('.media-title')).toHaveLength(0); expect(setup.cloud.managedPage).toHaveBeenCalledOnce();
+    setup.manager.dispose();
+  });
+
+  it('is one fixed-kind collapsible section with its own upload, and saves BPM and level scanned during upload', async () => {
+    const scan = vi.fn(async () => ({ bpm: 124, gain: 0.8, loudnessLufs: -17.5, analyzedAt: '2026-01-02T03:04:05.000Z' }));
+    const setup = await harness('song', scan);
+    expect(setup.root.querySelectorAll('button').some(node => node.textContent === t('managedFillers'))).toBe(false);
+    mocks.storeTrack.mockResolvedValue({ id: 'local-song', title: 'original', duration: 20, firstBeat: 0, bodyArea: '', cues: [] });
+    mocks.getTrackBlob.mockResolvedValue(setup.blob);
+    const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
+    files.files = [new File([setup.blob], 'original.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
+    setup.button(t('uploadAudio')).click(); await setup.idle();
+    expect(scan).toHaveBeenCalledWith('local-song', 20);
+    expect(setup.cloud.putLibraryMetadata).toHaveBeenCalledOnce();
+    expect(setup.cloud.putLibraryMetadata.mock.calls[0]![3]).toEqual({ title: 'original', artist: '', bpm: 124, gain: 0.8, loudnessLufs: -17.5, analyzedAt: '2026-01-02T03:04:05.000Z' });
+    setup.manager.dispose();
+  });
+
+  it('edit resends every saved analysis field because the API replaces them', async () => {
+    const analyzedAt = '2026-01-02T03:04:05.000Z';
+    const setup = await harness('song');
+    setup.cloud.managedPage.mockResolvedValue({ items: [{ ...structuredClone(setup.item), metadata: { revision: 2, title: 'T', artist: 'A', bpm: 90, firstBeat: 0.2, gain: 1.1, loudnessLufs: -20, peakDbfs: -3, analyzedAt } }] });
+    await setup.manager.refresh();
+    await vi.waitFor(() => expect(setup.root.querySelector('.media-title')!.textContent).toBe('T'));
+    setup.button(t('editAudio')).click(); setup.input(t('audioBpm')).value = '95';
+    setup.button(t('saveChanges'), setup.dialog()).click(); await setup.idle();
+    expect(setup.cloud.putLibraryMetadata.mock.lastCall![3]).toEqual({ title: 'T', artist: 'A', bpm: 95, firstBeat: 0.2, gain: 1.1, loudnessLufs: -20, peakDbfs: -3, analyzedAt });
     setup.manager.dispose();
   });
 
@@ -896,18 +925,14 @@ describe('uploaded audio manager', () => {
     expect(setup.root.querySelector('dialog')).toBeNull(); expect(setup.localUsage).toHaveBeenCalledTimes(3); setup.manager.dispose();
   });
 
-  it.each(['leave', 'switch'] as const)('aborts a pending verified preview on %s and never starts late audio', async action => {
+  it('aborts a pending verified preview on leave and never starts late audio', async () => {
     const setup = await harness(); const waiting = deferred();
     setup.cloud.downloadTracks.mockImplementation(async () => waiting.promise);
     setup.button(t('playPreview')).click();
     await vi.waitFor(() => expect(setup.cloud.downloadTracks).toHaveBeenCalledOnce());
     expect(setup.beforePreview).toHaveBeenCalledOnce();
     const signal = setup.cloud.downloadTracks.mock.calls[0]![2].signal!;
-    if (action === 'leave') setup.manager.leave();
-    else {
-      setup.cloud.managedPage.mockResolvedValue({ items: [] });
-      setup.root.querySelectorAll('button').find(node => node.textContent === t('managedFillers'))!.click();
-    }
+    setup.manager.leave();
     expect(signal.aborted).toBe(true); waiting.resolve(); await setup.idle();
     expect(setup.preview.playTrack).not.toHaveBeenCalled(); setup.manager.dispose();
   });
@@ -918,7 +943,7 @@ describe('uploaded audio manager', () => {
   ] as const)(
     'resumes a committed %s after %s without duplicating its bytes or catalog entry',
     async (kind, failure) => {
-      const setup = await harness();
+      const setup = await harness(kind);
       const localRecording: FillerRecording = { id: 'local-filler', name: 'original', duration: 20, asset: setup.item.asset };
       const remoteRecording: FillerRecording = { ...localRecording, id: 'remote-filler' };
       mocks.storeTrack.mockResolvedValue({ id: 'local-song', title: 'original', duration: 20, firstBeat: 0, bodyArea: '', cues: [] });
@@ -945,10 +970,6 @@ describe('uploaded audio manager', () => {
         if (failure === 'metadata-lost' && metadataCalls === 1) throw new Error('network_unavailable');
         return structuredClone(authoritative);
       });
-      if (kind === 'filler') {
-        setup.root.querySelectorAll('button').find(node => node.textContent === t('managedFillers'))!.click();
-        await setup.idle();
-      }
       const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
       files.files = [new File([setup.blob], 'original.wav', { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
       setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click(); await setup.idle();
@@ -991,7 +1012,7 @@ describe('uploaded audio manager', () => {
     ['song', 'long.wav', 1201],
     ['filler', 'long.wav', 361],
   ] as const)('rejects permanent %s intake facts before cloud writes and accepts a later selection', async (kind, filename, duration) => {
-    const setup = await harness();
+      const setup = await harness(kind);
     const track = { id: 'local-song', title: 'long', duration, firstBeat: 0, bodyArea: '', cues: [] };
     const recording: FillerRecording = { id: 'local-filler', name: 'long', duration, asset: setup.item.asset };
     mocks.storeTrack.mockResolvedValue(track);
@@ -1000,10 +1021,6 @@ describe('uploaded audio manager', () => {
     mocks.getFillerRecordingBlob.mockResolvedValue(setup.blob);
     setup.cloud.addFiller.mockResolvedValue(recording);
     if (kind === 'filler' && duration > 360) mocks.removeFillerRecording.mockRejectedValue(new Error('cleanup_failed'));
-    if (kind === 'filler') {
-      setup.root.querySelectorAll('button').find(node => node.textContent === t('managedFillers'))!.click();
-      await setup.idle();
-    }
     const files = setup.root.querySelectorAll('input').find(node => node.type === 'file')!;
     files.files = [new File([setup.blob], filename, { type: 'audio/wav' })]; files.dispatchEvent(new Event('change'));
     setup.button(kind === 'song' ? t('uploadAudio') : t('uploadFillers')).click();
@@ -1039,14 +1056,12 @@ describe('uploaded audio manager', () => {
   });
 
   it.each(['song', 'filler'] as const)('clears a rejected local %s staging attempt so another batch can upload', async kind => {
-    const setup = await harness();
+      const setup = await harness(kind);
     if (kind === 'song') {
       mocks.storeTrack.mockRejectedValueOnce(new Error('invalid_audio'));
       mocks.storeTrack.mockResolvedValue({ id: 'local-song', title: 'valid', duration: 20, firstBeat: 0, bodyArea: '', cues: [] });
       mocks.getTrackBlob.mockResolvedValue(setup.blob);
     } else {
-      setup.root.querySelectorAll('button').find(node => node.textContent === t('managedFillers'))!.click();
-      await setup.idle();
       const recording: FillerRecording = { id: 'local-filler', name: 'valid', duration: 20, asset: setup.item.asset };
       mocks.addFillerRecording.mockRejectedValueOnce(new Error('invalid_audio'));
       mocks.addFillerRecording.mockResolvedValue(recording);
@@ -1653,12 +1668,18 @@ describe('editor committed controls', () => {
       { preview, detectBpm, analyzeLoudness, fillerRecordings: () => recordings,
         isBusy: () => guards.busy, isCurrent: () => guards.current, ...extra });
     const input = (label: string) => {
+      const stepper = host.querySelectorAll('.number-stepper').find(node => node.children[0]?.textContent === label);
+      if (stepper) return stepper.querySelectorAll('input')[0]!;
       const wrapper = host.querySelectorAll('label').find(node => node.textContent === label || node.children.some(child => child.textContent === label))!;
       return wrapper.children.find(child => ['input', 'select', 'textarea'].includes(child.tag))!;
     };
-    const button = (label: string) => host.querySelectorAll('button').find(node => node.title === label)!;
+    const openAfter = (index = 0) => {
+      const section = host.querySelectorAll('.after-details')[index]!;
+      section.open = true; section.dispatchEvent(new Event('toggle')); return section;
+    };
+    const button = (label: string) => host.querySelectorAll('button').find(node => node.title === label || node.textContent === label)!;
     const rows = () => host.querySelectorAll('.cue-row');
-    return { routine, track: routine.tracks[0]!, preview, state, detectBpm, analyzeLoudness, guards, changed, host, session, input, button, rows };
+    return { routine, track: routine.tracks[0]!, preview, state, detectBpm, analyzeLoudness, guards, changed, host, session, input, button, rows, openAfter };
   };
 
   it('clones custom selections, retains archived choices, fingerprints metadata and clears the descriptor only on an explicit built-in choice', async () => {
@@ -1693,7 +1714,7 @@ describe('editor committed controls', () => {
   });
 
   it('shows routine duration and saves a per-track fade override independently of the routine style', async () => {
-    const { routine, track, host, session, button, changed } = await setup();
+    const { routine, track, host, session, changed } = await setup();
     routine.tracks.push({ ...structuredClone(track), id: 'next-song', title: 'Next song' });
     const duration = host.querySelectorAll('.routine-duration')[0]!;
     expect(duration.getAttribute('role')).toBe('status');
@@ -1703,58 +1724,60 @@ describe('editor committed controls', () => {
     expect(host.querySelectorAll('section').some(node => node.id === 'routine-track-section')).toBe(true);
     expect(host.querySelectorAll('section').some(node => node.id === 'routine-transition-section')).toBe(true);
     expect(host.querySelectorAll('section').some(node => node.id === 'routine-alert-section')).toBe(true);
-    const opener = button(t('afterTrack', { name: track.title }));
-    opener.click();
-    expect(opener.getAttribute('aria-expanded')).toBe('true');
+    const section = host.querySelectorAll('.after-details')[0]!;
+    expect(section.open).toBe(false);
+    expect(host.querySelectorAll('.after-track-status')[0]!.textContent).toBe(t('afterRoutineDefault'));
+    section.open = true; section.dispatchEvent(new Event('toggle'));
     expect(host.querySelectorAll('dialog')).toHaveLength(0);
     const panel = host.querySelectorAll('fieldset').find(node => node.id === `after-panel-${track.id}`)!;
     expect(panel.hidden).toBe(false);
-    expect(opener.getAttribute('aria-controls')).toBe(panel.id);
     expect(panel.querySelectorAll('legend')[0]!.textContent).toBe(t('afterTrack', { name: track.title }));
-    const fieldset = panel.querySelectorAll('fieldset').find(node => node.classList.contains('fade-style-options'))!;
-    const radios = fieldset.querySelectorAll('input');
-    expect(radios).toHaveLength(3);
-    expect(radios[0]!.checked).toBe(true);
-    radios[1]!.checked = true;
-    radios[1]!.dispatchEvent(new Event('change'));
+    // One filler select and one fade-style select: the old duplicate radio buttons are gone.
+    expect(panel.querySelectorAll('input').filter(node => node.type === 'radio')).toHaveLength(0);
+    const style = panel.querySelectorAll('select')[1]!;
+    expect(style.value).toBe('inherit');
+    style.value = 'fixed';
+    style.dispatchEvent(new Event('change'));
     expect(track.after).toEqual({ mode: 'inherit', crossfadeMode: 'fixed' });
     expect(routine.crossfadeMode).toBe('sweet');
     expect(changed).toHaveBeenCalledOnce();
-    opener.click();
-    expect(panel.hidden).toBe(true);
-    expect(opener.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelectorAll('.after-track-status')[0]!.textContent).toBe(t('afterFixedFade'));
+    section.open = false; section.dispatchEvent(new Event('toggle'));
+    expect(panel.childElementCount).toBe(0);
     session.dispose();
   });
 
-  it('saves a distinct target BPM, updates live timing, and surfaces beatmatch blockers and ramp guidance', async () => {
-    const { routine, track, host, session, input, button } = await setup();
+  it('saves a distinct playback tempo, stores nothing when it equals the source, and surfaces beatmatch blockers', async () => {
+    const { routine, track, host, session, input, openAfter } = await setup();
     routine.tracks.push({ id: 'incoming', title: 'Incoming', duration: 30, bpm: 120, firstBeat: 2, bodyArea: '', cues: [] });
-    const target = host.querySelectorAll('input').find(node => node.id === `target-bpm-${track.id}`)!;
-    expect(target.value).toBe('');
+    const target = input(t('playbackField'));
+    expect(target.value).toBe('120');
+    const stepButton = (key: 'increaseValue' | 'decreaseValue') => host.querySelectorAll('button')
+      .find(node => node.title === t(key, { label: t('playbackField') }))!;
     target.value = '100'; target.dispatchEvent(new Event('input'));
     expect(track.bpm).toBe(120);
     expect(track.targetBpm).toBe(100);
-    host.querySelectorAll('button').find(node => node.title === t('increaseTargetBpm'))!.click();
+    stepButton('increaseValue').click();
     expect(track.targetBpm).toBe(101);
-    host.querySelectorAll('button').find(node => node.title === t('decreaseTargetBpm'))!.click();
-    host.querySelectorAll('button').find(node => node.title === t('decreaseTargetBpm'))!.click();
+    stepButton('decreaseValue').click();
+    stepButton('decreaseValue').click();
     expect(track.targetBpm).toBe(99);
     target.value = '100'; target.dispatchEvent(new Event('input'));
     expect(host.querySelectorAll('.routine-duration')[0]!.querySelectorAll('p')[0]!.textContent).toContain('1:06');
     expect(host.querySelectorAll('p').some(node => node.textContent === t('targetBpmPlanningOnly') && !node.hidden)).toBe(true);
 
-    const opener = button(t('afterTrack', { name: track.title }));
-    opener.click();
+    openAfter();
     const panel = host.querySelectorAll('fieldset').find(node => node.id === `after-panel-${track.id}`)!;
-    const optIn = panel.querySelectorAll('input').find(node => node.type === 'checkbox')!;
+    const optIn = panel.querySelectorAll('input').find(node => node.getAttribute('role') === 'switch')!;
+    expect(optIn.type).toBe('checkbox');
     expect(panel.querySelectorAll('label').some(node => node.textContent === t('beatmatchRamp'))).toBe(true);
     optIn.checked = true; optIn.dispatchEvent(new Event('change'));
     expect(track.after?.beatmatch).toBeDefined();
     expect(panel.querySelectorAll('p').some(node => node.textContent === t('beatmatchRecommendation', { difference: '20', seconds: 12 }))).toBe(true);
     expect(panel.querySelectorAll('p').some(node => node.textContent.includes(t('beatmatchConfirmZero')) && !node.hidden)).toBe(true);
 
-    const confirm = host.querySelectorAll('label').find(node => node.classList.contains('switch-label')
-      && node.children.some(child => child.textContent === t('confirmZeroFirstBeat')) )!.children[0]!;
+    const confirm = host.querySelectorAll('label').find(node => node.classList.contains('switch-control')
+      && node.children.some(child => child.textContent === t('confirmZeroFirstBeat')))!.children[0]!;
     confirm.checked = true; confirm.dispatchEvent(new Event('change'));
     // Re-evaluate the live blocker list after the confirmation changes.
     optIn.checked = false; optIn.dispatchEvent(new Event('change'));
@@ -1763,17 +1786,22 @@ describe('editor committed controls', () => {
     expect(panel.querySelectorAll('p').find(node => node.getAttribute('role') === 'alert' && !node.hidden)?.textContent ?? '')
       .not.toContain(t('beatmatchConfirmZero'));
     expect(panel.querySelectorAll('p').some(node => node.textContent === t('beatmatchPlanningOnly') && !node.hidden)).toBe(true);
+    // Typing the source value back means "play at the source tempo": no override is stored.
+    target.value = '120'; target.dispatchEvent(new Event('input'));
+    expect(track.targetBpm).toBeUndefined();
     session.dispose();
   });
 
-  it('lets a schema 2 routine set a playback BPM by upgrading it to schema 3', async () => {
-    const { routine, track, host, session } = await setup();
+  it('lets a schema 2 routine set a playback tempo by upgrading it to schema 3 and re-times a preview live', async () => {
+    const { routine, track, host, session, input, preview } = await setup();
     routine.schemaVersion = 2;
-    const target = host.querySelectorAll('input').find(node => node.id === `target-bpm-${track.id}`)!;
-    host.querySelectorAll('button').find(node => node.title === t('decreaseTargetBpm'))!.click();
+    const setTargetBpm = vi.fn(); Object.assign(preview, { setTargetBpm });
+    const target = input(t('playbackField'));
+    host.querySelectorAll('button').find(node => node.title === t('decreaseValue', { label: t('playbackField') }))!.click();
     expect(track.targetBpm).toBe(119);
     expect(routine.schemaVersion).toBe(3);
     expect(target.value).toBe('119');
+    expect(setTargetBpm).toHaveBeenCalledWith(119);
     session.dispose();
   });
 
@@ -1787,6 +1815,19 @@ describe('editor committed controls', () => {
     expect(analysis.open).toBe(false);
     expect(analysis.querySelectorAll('fieldset').map(group => group.querySelectorAll('legend')[0]?.textContent))
       .toEqual([t('tempo'), t('levels')]);
+    // All three per-song disclosures share one style and stay closed until the user opens them.
+    for (const name of ['.analysis-details', '.after-details']) {
+      expect(host.querySelectorAll(name)[0]!.classList.contains('track-section')).toBe(true);
+    }
+    expect(host.querySelectorAll('.track-section').every(section => !section.open)).toBe(true);
+    expect(host.querySelectorAll('.track-section-label').map(node => node.textContent))
+      .toEqual([t('analysis'), t('fillerAndFade'), t('alerts')]);
+    // The tempo section already says BPM, so none of its fields or buttons repeat it.
+    const tempo = analysis.querySelectorAll('.tempo-block')[0]!;
+    expect(tempo.querySelectorAll('.field-label').map(node => node.textContent)).toEqual([t('sourceField'), t('playbackField'), t('firstBeatShort')]);
+    expect(analysis.querySelectorAll('.tempo-actions')[0]!.querySelectorAll('button').map(node => node.textContent || node.title))
+      .toEqual([t('detectBpm'), t('halfBpm'), t('doubleBpm'), t('tapTempo')]);
+    expect(analysis.querySelectorAll('.level-row')[0]!.querySelectorAll('button').map(node => node.title)).toEqual([t('analyzeLoudness')]);
     button(t('editDetails', { name: 'Song' })).click();
     expect(facts.hidden).toBe(true);
     expect(fields.hidden).toBe(false);
@@ -1806,7 +1847,7 @@ describe('editor committed controls', () => {
     const details = host.querySelectorAll('.transition-details')[0]!;
     const badge = host.querySelectorAll('.reviewed-badge')[0]!;
     const actions = host.querySelectorAll('.transition-review-actions')[0]!;
-    expect(details.open).toBe(true);
+    expect(details.open).toBe(false);
     expect(badge.hidden).toBe(true);
     expect(actions.hidden).toBe(false);
     button(t('markReviewed')).click();
@@ -1819,7 +1860,8 @@ describe('editor committed controls', () => {
     routine.tracks[0]!.after = { mode: 'none' };
     session.refreshTiming();
     expect(isTransitionsReviewed(routine)).toBe(false);
-    expect(details.open).toBe(true);
+    // Never opened automatically, even when the transitions need another look.
+    expect(details.open).toBe(false);
     button(t('markReviewed')).click();
     expect(details.open).toBe(false);
     routine.crossfadeMode = routine.crossfadeMode === 'sweet' ? 'fixed' : 'sweet';
@@ -1833,42 +1875,35 @@ describe('editor committed controls', () => {
     viewer.session.dispose();
   });
 
-  it('keeps filler and fade controls inside expanded track details and distinguishes dormant or disabled rules', async () => {
-    const { routine, track, session, host, preview, changed, button } = await setup();
+  it('summarizes the after-song rule in one status line inside a closed disclosure and distinguishes dormant or disabled rules', async () => {
+    const { routine, track, session, host, preview, changed } = await setup();
     routine.tracks.push({ ...structuredClone(track), id: 'next-song', title: 'Next song' });
     const status = host.querySelectorAll('.after-track-status')[0]!;
     const details = host.querySelectorAll('.track-editor')[0]!;
     const card = details.parentNode!;
-    const controls = host.querySelectorAll('.after-track-controls')[0]!;
+    const section = host.querySelectorAll('.after-details')[0]!;
     details.open = false;
-    expect(details.children[0]!.children).not.toContain(button(t('afterTrack', { name: track.title })));
-    expect(details.contains(controls)).toBe(true);
-    expect(controls.contains(button(t('afterTrack', { name: track.title })))).toBe(true);
+    expect(section.open).toBe(false);
+    expect(details.contains(section)).toBe(true);
     expect(details.children[0]!.querySelectorAll('.track-duration')[0]!.textContent).toBe('0:30');
     expect(card.classList.contains('track-card')).toBe(true);
-    session.syncAvailability(); expect(status.hidden).toBe(true);
+    session.syncAvailability(); expect(status.textContent).toBe(t('afterRoutineDefault'));
     track.after = { mode: 'custom', filler: { mode: 'hold', sound: 'drums', bpm: 100, seconds: 0, gain: 0.5 }, crossfade: 2 };
     session.syncAvailability();
-    expect(status.hidden).toBe(false); expect(status.classList.contains('active')).toBe(true);
-    expect(status.children[0]!.textContent).toBe(t('customGapActive', { name: track.title }));
-    expect(status.children[1]!.textContent).toContain(t('drums'));
-    expect(status.children[1]!.textContent).toContain(t('openHold'));
+    expect(status.classList.contains('active')).toBe(true);
+    expect(status.textContent).toBe(t('afterCustomFiller'));
     expect(card.children[0]).toBe(details);
     expect(card.children).toHaveLength(1);
-    expect(controls.children[1]).toBe(status);
-    expect(button(t('afterTrack', { name: track.title })).attributes.get('aria-describedby')).toBe(`after-track-${track.id}`);
-    routine.locked = true; session.syncAvailability();
-    expect(status.hidden).toBe(false); expect(button(t('afterTrack', { name: track.title })).disabled).toBe(true);
     routine.tracks.reverse(); session.syncAvailability();
     expect(status.classList.contains('active')).toBe(false);
-    expect(status.children[0]!.textContent).toBe(t('customGapInactive', { name: track.title }));
+    expect(status.textContent).toBe(t('afterNoFiller'));
     routine.tracks.reverse();
     track.after.filler.mode = 'timed'; track.after.filler.seconds = 12; session.syncAvailability();
-    expect(status.children[1]!.textContent).toContain('12 s'); expect(status.classList.contains('active')).toBe(true);
+    expect(status.classList.contains('active')).toBe(true);
     track.after.filler.seconds = 0; session.syncAvailability(); expect(status.classList.contains('active')).toBe(false);
-    track.after = { mode: 'none' }; session.syncAvailability();
-    expect(status.children[0]!.textContent).toBe(t('customGapDisabled', { name: track.title }));
-    delete track.after; session.syncAvailability(); expect(status.hidden).toBe(true);
+    track.after = { mode: 'none', crossfadeMode: 'sweet', beatmatch: {} }; session.syncAvailability();
+    expect(status.textContent).toBe(`${t('afterNoFiller')}, ${t('afterSweetFade')}, ${t('afterBeatmatchOn')}`);
+    delete track.after; session.syncAvailability(); expect(status.textContent).toBe(t('afterRoutineDefault'));
     expect(changed).not.toHaveBeenCalled(); expect(preview.playFiller).not.toHaveBeenCalled(); session.dispose();
   });
 
@@ -1878,6 +1913,23 @@ describe('editor committed controls', () => {
     expect(details.open).toBe(false);
     expect(details.children[0]!.tag).toBe('summary');
     expect(details.children[0]!.textContent).toContain(t('beepCountdownSummary', { time: '0:10' }));
+    // Zero shows the word "off" and stores 0; the volume snaps to 5% and beeps on commit.
+    expect(input(t('beepEvery')).value).toBe(t('off'));
+    expect(input(t('beepOnceRemaining')).value).toBe(t('off'));
+    expect(input(t('beepRemaining')).value).toBe('10');
+    const volume = input(t('beepVolume'));
+    expect(volume.step).toBe('5');
+    const playBeep = vi.fn(); Object.assign(preview, { playBeep });
+    volume.value = '35'; volume.dispatchEvent(new Event('input'));
+    expect(playBeep).not.toHaveBeenCalled();
+    volume.dispatchEvent(new Event('change'));
+    expect(playBeep).toHaveBeenCalledExactlyOnceWith(0.35);
+    expect(routine.beepVolume).toBe(0.35);
+    const countdown = input(t('beepRemaining'));
+    countdown.value = '0'; countdown.dispatchEvent(new Event('input')); countdown.dispatchEvent(new Event('change'));
+    expect(routine.beepRemaining).toBe(0); expect(countdown.value).toBe(t('off'));
+    countdown.value = '10'; countdown.dispatchEvent(new Event('input'));
+    expect(routine.beepRemaining).toBe(10);
     details.open = true;
     input(t('beepEvery')).value = '30';
     input(t('beepEvery')).dispatchEvent(new Event('input'));
@@ -1897,6 +1949,27 @@ describe('editor committed controls', () => {
     expect(host.querySelectorAll('.beep-details')[0]!.open).toBe(true);
     expect(input(t('beepEvery')).value).toBe('30');
     restored.dispose();
+  });
+
+  it('shares one stepper, switch and disclosure: off at zero, clamped steps, switch semantics, closed by default', async () => {
+    stubDocument();
+    const seen: number[] = [];
+    const stepper = numberStepper({ label: 'Repeat', value: 0, min: 0, max: 20, unit: 's', offLabel: t('off'), change: value => seen.push(value) });
+    expect(stepper.input.value).toBe(t('off')); expect(stepper.input.getAttribute('role')).toBe('spinbutton');
+    stepper.increase.click(); expect(stepper.input.value).toBe('1'); expect(seen).toEqual([1]);
+    stepper.decrease.click(); expect(stepper.input.value).toBe(t('off')); expect(seen.at(-1)).toBe(0);
+    stepper.decrease.click(); expect(seen.at(-1)).toBe(0);
+    stepper.input.value = '99'; stepper.input.dispatchEvent(new Event('input')); expect(seen.at(-1)).toBe(20);
+    stepper.input.value = ''; stepper.input.dispatchEvent(new Event('input')); stepper.input.dispatchEvent(new Event('change'));
+    expect(seen.at(-1)).toBe(0); expect(stepper.input.value).toBe(t('off'));
+    const toggled: boolean[] = [];
+    const control = switchControl('Beatmatch', false, value => toggled.push(value));
+    expect(control.input.getAttribute('role')).toBe('switch'); expect(control.input.type).toBe('checkbox');
+    control.input.checked = true; control.input.dispatchEvent(new Event('change'));
+    expect(toggled).toEqual([true]); expect(control.input.getAttribute('aria-checked')).toBe('true');
+    const section = sectionDisclosure('Cue beeps', 'beep-details', 'Repeat 0:30');
+    expect(section.element.open).toBe(false); expect(section.element.classList.contains('track-section')).toBe(true);
+    section.setStatus(''); expect(section.status.hidden).toBe(true);
   });
 
   it('retains invalid text and last valid seconds, marks the draft invalid, and accepts fractional timestamp correction', async () => {
@@ -2054,9 +2127,14 @@ describe('editor committed controls', () => {
     button(t('analyzeLoudness')).click();
     await vi.waitFor(() => expect(button(t('applyGain')).disabled).toBe(false));
     expect(track.gain).toBeUndefined(); expect(preview.stop).not.toHaveBeenCalled();
+    const setLevel = vi.fn(); Object.assign(preview, { setLevel });
     button(t('applyGain')).click();
     expect(track.gain).toBe(1.25); expect(routine.filler.gain).toBe(sliderGain(0.75));
-    expect(preview.stop).toHaveBeenCalledOnce(); session.dispose();
+    // Level changes retarget the playing preview; they never stop or restart it.
+    expect(setLevel).toHaveBeenCalledWith(1.25); expect(preview.stop).not.toHaveBeenCalled();
+    input(t('trackGain')).value = '40'; input(t('trackGain')).dispatchEvent(new Event('input'));
+    expect(track.gain).toBe(0.4); expect(setLevel).toHaveBeenLastCalledWith(0.4);
+    expect(preview.stop).not.toHaveBeenCalled(); expect(preview.playTrack).not.toHaveBeenCalled(); session.dispose();
   });
 
   it.each([true, false])('shows clipping risk independently of a unity recommendation: %s', async clippingRisk => {
@@ -2110,8 +2188,9 @@ describe('editor committed controls', () => {
   it('shows an independent bounded warning, keeps old defaults, and locks edits without locking auditions', async () => {
     const { routine, preview, host, input, button, session } = await setup();
     const warning = input(t('beepOnceRemaining'));
-    expect(warning.value).toBe('0');
-    expect(Object.assign({}, warning)).toEqual(expect.objectContaining({ min: '0', max: '1200' }));
+    expect(warning.value).toBe(t('off'));
+    expect(warning.getAttribute('role')).toBe('spinbutton');
+    expect([warning.getAttribute('aria-valuemin'), warning.getAttribute('aria-valuemax')]).toEqual(['0', '1200']);
     expect(input(t('beepRemaining')).value).toBe('10');
     expect(t('beepRemaining')).toMatch(/^Countdown /);
     expect(routine.beepOnceRemaining).toBeUndefined();
@@ -2167,13 +2246,13 @@ describe('editor committed controls', () => {
   it('reorders BPM and first-beat commits and inserts a cue at sampled audio time without rebuilding rows', async () => {
     const { track, preview, rows, input, button, changed, session } = await setup();
     const countRow = rows()[0]!;
-    const bpm = input(t('bpm'));
+    const bpm = input(t('sourceField'));
     bpm.value = '60';
     bpm.dispatchEvent(new Event('input'));
     expect(rows().map(row => row.dataset.cueId)).toEqual(['count', 'equal', 'later']);
     bpm.dispatchEvent(new Event('change'));
     expect(rows().map(row => row.dataset.cueId)).toEqual(['equal', 'count', 'later']);
-    const firstBeat = input(t('firstBeat'));
+    const firstBeat = input(t('firstBeatShort'));
     firstBeat.value = '8';
     firstBeat.dispatchEvent(new Event('input'));
     firstBeat.dispatchEvent(new Event('blur'));
@@ -2199,7 +2278,7 @@ describe('editor committed controls', () => {
     button(t('applyBpm')).click();
     expect(track.bpm).toBe(60);
     expect(track.firstBeat).toBe(8);
-    expect(input(t('firstBeat')).value).toBe('8');
+    expect(input(t('firstBeatShort')).value).toBe('8');
     expect(rows().map(row => row.dataset.cueId)).toEqual(['equal', 'later', 'count']);
     expect(preview.stop).not.toHaveBeenCalled();
     session.dispose();
@@ -2224,7 +2303,7 @@ describe('editor committed controls', () => {
 
   it('keeps first beat and cue anchors unchanged for manual half, double and tap BPM', async () => {
     const { track, input, button, session } = await setup();
-    input(t('firstBeat')).value = '2'; input(t('firstBeat')).dispatchEvent(new Event('input'));
+    input(t('firstBeatShort')).value = '2'; input(t('firstBeatShort')).dispatchEvent(new Event('input'));
     const cues = structuredClone(track.cues);
     button(t('halfBpm')).click(); expect(track.bpm).toBe(60); expect(track.firstBeat).toBe(2);
     button(t('doubleBpm')).click(); expect(track.bpm).toBe(120); expect(track.firstBeat).toBe(2);
@@ -3082,7 +3161,7 @@ describe('inline class sequence', () => {
     expect(after.children.map(node => node.dataset.classPhase)).toEqual(['after', 'walkOut']);
     for (const [root, index] of [[before, '0'], [after, '1']] as const) {
       const select = root.querySelectorAll('label').find(node => node.textContent === t('selectMusicPlaylist'))!.children[0]!;
-      select.value = index; select.dispatchEvent(new Event('change'));
+      select.value = `p${index}`; select.dispatchEvent(new Event('change'));
       await vi.waitFor(() => expect(fixture.component.working()).toBe(false));
     }
     fixture.toggle(t('enableWalkIn'), false); expect(before.children.map(node => node.dataset.classPhase)).toEqual(['before']);
@@ -3133,10 +3212,43 @@ describe('inline class sequence', () => {
     fixture.toggle(t('enableWalkIn'), true);
     await vi.waitFor(() => expect(fixture.component.working()).toBe(false));
     const choice = (fixture.component.beforeTracks as unknown as TestElement).querySelector('select')!;
-    choice.value = '0'; choice.dispatchEvent(new Event('change'));
+    choice.value = 'p0'; choice.dispatchEvent(new Event('change'));
     await vi.waitFor(() => expect(fixture.component.working()).toBe(false));
     expect(fixture.routine.sequence?.before?.mode).toBe('hold'); expect(fixture.routine.sequence?.walkIn).toBeUndefined();
     expect(fixture.component.hasUnsaved()).toBe(true); expect(fixture.selected).not.toHaveBeenCalled();
+    fixture.component.dispose();
+  });
+
+  it('starts every phase section collapsed, keeps it open across edits, and stores phase volume only when not 100%', () => {
+    const fixture = harness();
+    fixture.toggle(t('enableWalkIn'), true);
+    const phase = () => (fixture.component.beforeTracks as unknown as TestElement).querySelector('.phase-disclosure')!;
+    expect(phase().open).toBeFalsy();
+    phase().open = true; phase().dispatchEvent(new Event('toggle'));
+    const slider = () => phase().querySelector('.gain-control')!.querySelector('input')!;
+    expect(slider().max).toBe('125'); expect(slider().value).toBe('100');
+    slider().value = '80'; slider().dispatchEvent(new Event('input'));
+    expect(fixture.routine.sequence?.walkInGain).toBe(0.8);
+    fixture.component.sync();
+    expect(phase().open).toBe(true);
+    slider().value = '100'; slider().dispatchEvent(new Event('input'));
+    expect(fixture.routine.sequence && 'walkInGain' in fixture.routine.sequence).toBe(false);
+    fixture.component.dispose();
+  });
+
+  it('lists saved playlist names from the offline catalog without duplicates and disables unreachable cloud-only audio', async () => {
+    mocks.listPlaylistCatalog.mockResolvedValue([
+      { id: 'a', name: 'Alpha', revision: 1, source: 'local', trackCount: 3, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'a', name: 'Alpha', revision: 1, source: 'cloud-draft', trackCount: 3, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'b', name: 'Beta', revision: 2, source: 'cloud-published', trackCount: 5, updatedAt: '2026-01-01T00:00:00.000Z' },
+    ]);
+    const fixture = harness();
+    fixture.toggle(t('enableWalkIn'), true);
+    const select = () => (fixture.component.beforeTracks as unknown as TestElement).querySelector('select')!;
+    await vi.waitFor(() => expect(select().querySelectorAll('option').map(option => option.value)).toEqual(['', 'c0', 'c1']));
+    const options = select().querySelectorAll('option');
+    expect(options[1]!.textContent).toContain('Alpha'); expect(options[2]!.textContent).toContain('Beta');
+    expect(options[1]!.disabled).toBeFalsy();
     fixture.component.dispose();
   });
 });
@@ -3297,7 +3409,12 @@ describe('dedicated playlist workspace', () => {
     fixture.button(t('redoEdit')).click(); expect(fixture.input().value).toBe('<Arrival>');
     fixture.button(t('closePlaylist')).click(); fixture.button(t('cancel'), fixture.modal()).click();
     expect(fixture.input().value).toBe('<Arrival>'); expect(document.activeElement).toBe(fixture.button(t('closePlaylist')));
-    fixture.button(t('closePlaylist')).click(); fixture.button(t('discard'), fixture.modal()).click(); await fixture.settled();
+    fixture.button(t('closePlaylist')).click();
+    // Every button of the save/discard dialog sits in one wrapping row, with the destructive choice last.
+    const actions = fixture.modal().querySelectorAll('.dialog-actions')[0]!;
+    expect(actions.children.map(node => node.title)).toEqual([t('saveChanges'), t('cancel'), t('discard')]);
+    expect(actions.children[2]!.classList.contains('danger')).toBe(true);
+    fixture.button(t('discard'), fixture.modal()).click(); await fixture.settled();
     expect(mocks.clearActivePlaylistSelection).toHaveBeenCalledOnce(); expect(saved.size).toBe(1);
     expect(mocks.clearActiveRoutine).not.toHaveBeenCalled(); expect(mocks.player.unload).not.toHaveBeenCalled(); expect(fixture.routine).toEqual(routine);
   });
@@ -3318,6 +3435,9 @@ describe('dedicated playlist workspace', () => {
     const fixture = await harness(); fixture.button(t('newPlaylist')).click();
     const addMenu = fixture.root.querySelectorAll('summary').find(node => node.title === t('addTrack'))!.parentNode!;
     addMenu.open = true;
+    // Same three sources as the Routine editor: audio library, single-song Plex, this device.
+    expect(addMenu.querySelectorAll('.command-menu-items')[0]!.children).toHaveLength(3);
+    expect(mocks.plexContexts.some(context => !context.playlistsOnly)).toBe(true);
     const file = fixture.root.querySelectorAll('input').find(node => node.type === 'file')!;
     const selected = new File(['a'], 'a.wav');
     const first = deferred(); mocks.storeTrack.mockImplementationOnce(async () => { await first.promise; return { ...song('one'), cues: [{ id: 'cue' }], after: { mode: 'none' } }; })

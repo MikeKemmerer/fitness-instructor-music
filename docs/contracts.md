@@ -156,6 +156,8 @@ Saved playlist snapshots already adopted into routines remain unchanged.
 
 ## Uploaded Audio Management (September 17)
 
+> v0.3.0: the Settings UI below moved to the Library page; PUT metadata also accepts optional analysis fields. See "Library Page And Song Analysis (v0.3.0)".
+
 Settings owns an Uploaded audio disclosure with Songs and Fillers views, bounded
 metadata pages, explicit preview Play/Pause/Stop, title/artist/BPM editing and
 multi-file processed upload. Routine deletion is discoverable but uses the existing
@@ -430,6 +432,8 @@ The converter has no persistence, network credentials or UI state. Lead-delegate
 
 ## Shared Filler Library (September 14 Follow-up)
 
+> v0.3.0: management UI is now the Fillers section of the Library page, not Settings. See "Library Page And Song Analysis (v0.3.0)".
+
 Settings contains a household-wide custom filler library in hosted mode and a device-local library in standalone mode. Owners/editors add/remove; players cannot manage the household library but retain published-routine playback. Built-in synthetic sounds and licensed lo-fi remain available as built-ins, not editable user recordings. Custom audio is explicitly imported/uploaded, never publicly bundled. Removal requires confirmation and archives the library entry only; immutable bytes and descriptors already referenced by saved, locked, published or prepared routines remain usable. Physical asset deletion/GC is not part of removal and does not refund conservative storage reservations. A removed entry disappears from future choices but stays visible as the current selection in routines that reference it. No silent fallback to another sound.
 
 Shared `FillerRecording {id,name,duration,asset:AudioAsset}` identifies an immutable recording, duration >0..360 seconds, descriptor bytes 44..128MiB, safe IDs and lowercase SHA256, supported canonical audio type. `Filler.sound='recording'` requires `Filler.recording`; built-in sounds omit it. Persist exact descriptors through save/duplicate/publish/cache/export. Server verifies catalog metadata, not client claims; archived entries remain resolvable for existing references. The recording loops at original tempo/pitch; filler mode/timed duration/gain remain per-routine. No guarantee that arbitrary uploads have a seamless loop boundary. Readiness validates/downloads this recording BEFORE class, stored under reserved local media key `filler-${asset.id}`. Playback/audition use only that local immutable recording, no live API/SAS or library lookup. Existing decoded memory/duration limits, hash guards and session/account isolation apply.
@@ -437,6 +441,24 @@ Shared `FillerRecording {id,name,duration,asset:AudioAsset}` identifies an immut
 API GET `/api/fillers` returns `{fillers:FillerRecording[]}` for owners/editors; POST same path `{name,duration,asset}` validates an existing uploaded private catalog asset and creates an immutable recording entry; DELETE `/api/fillers/{id}` archives idempotently using conditional storage writes. Exact parser rejects unknown/forged fields. Bounded per-record Blob metadata and discovery indexes; reserve quota before additions. No giant household entity. Public/private authorization and CSRF follow existing routes. Media GET for players accepts the recording asset ONLY when referenced by the requested published routine, including after library removal. Cloud client reuses bounded resumable asset upload/download protocol, and validates/hash-caches recording before saving or preparing a routine. Never upload a local filler implicitly without an explicit household-save/upload confirmation.
 
 Offline runtime exports `listFillerRecordings()`, `addFillerRecording(file:File,name?:string)`, `removeFillerRecording(id:string)`, `cacheFillerRecording(recording,blob)` and `getFillerRecordingBlob(recording)` from offline.ts. Local library removal retains bytes; cached cloud recordings do not automatically populate the local library. Fonda owns Settings UI/client library integration; Simmons offline/filler runtime; Pilates API. Lead shared contracts. No parallel cross-owner edits.
+
+## Library Page And Song Analysis (v0.3.0)
+
+Supersedes the Settings-based Uploaded audio and filler management UI described above (API routes unchanged except the metadata fields below). The Library page replaces the Playlists page and contains stacked sections Playlists, Songs and Fillers. Each section has its own upload area and identical row UX (preview, edit, usage, delete). Uploads move out of Settings; the dedicated filler management UI is replaced by the Fillers section (same household/local rules and `FillerRecording` contract as Shared Filler Library).
+
+**Library analysis metadata.** `LibraryMetadata` gains optional `firstBeat` (seconds, >=0, and < `duration` when known; same meaning as `Track.firstBeat`), `gain` (linear 0..1.5, same range as `Track.gain`; the recommended level), `loudnessLufs` (integrated loudness, -70..0), `peakDbfs` (measured peak dBFS, -150..20; measured, not true peak) and `analyzedAt` (ISO string from `Date.toISOString()`), alongside existing `bpm` (40..220). `Track` has no `lastBeat`, so none is added. `loudnessLufs` + `peakDbfs` are `LoudnessEstimate.integratedLufs`/`peakDbfs`, enough to recompute a recommended gain without re-decoding. All fields optional; absent = unknown and existing documents stay valid. `validateLibraryAnalysis(fields, duration?)` in shared/cloud-contract.ts is the single validator (rejects non-finite/out-of-range). The metadata PUT body is exactly `{title,artist}` plus any of those analysis keys (`LIBRARY_ANALYSIS_KEYS`); PUT replaces the editable set, so clients resend analysis fields they want kept. Intake facts (`filename`,`duration`) remain non-overwritable. Metadata max 4KiB still applies.
+
+**Scan.** After upload the client auto-scans BPM and loudness and saves the results on the library item; each song row also has an explicit re-scan. When a library song is added to a playlist or routine, `bpm`, `firstBeat` and `gain` are COPIED as a snapshot onto the new `Track` (`Track.bpm`, `Track.firstBeat`, `Track.gain`). Existing playlists/routines are never changed by a later re-scan or metadata edit.
+
+**Levels.** All gains are linear multipliers and the gain slider is LINEAR (slider position = gain, no log taper). Stored `Track.gain`/`Filler.gain` values are already linear, so no migration. `RoutineSequence.walkInGain?` and `walkOutGain?` are linear multipliers for the walk-in/walk-out phases, finite 0..1.25, absent = 1; they apply on top of per-track gain, must be preserved through save/duplicate/publish/cache/export/normalization, and the sequence key whitelist accepts them. Absent is valid.
+
+**Offline phase playlists.** Walk-in/walk-out playlist names are cached locally so they are selectable offline and without reload; adopting one still requires its audio to be cached. IndexedDB version 9 adds the `playlistCatalog` store keyed `${source}:${id}` with rows `{id, name, revision, source, trackCount, updatedAt}` (`source` is `local`, `cloud-draft` or `cloud-published`; the same id may appear once per source, so consumers dedupe by id). `offline.listPlaylistCatalog()` returns them sorted by name and rebuilds from existing stores on first call.
+
+**Preview contract.** `AudioPreview` gains optional `setLevel(gain)`, `setTargetBpm(bpm|undefined)` and `playBeep(volume0to1)`; `createAudioPreview` implements all three. Phase gain multiplies the track gain for walk-in/walk-out songs only (never class songs or filler).
+
+**Playlist editor.** The add-track menu offers From audio library, From this device and From Plex, like the routine editor.
+
+**Live preview.** Playback BPM (`targetBpm`) drives preview via a pitch-preserved background re-render; level (gain) changes apply live without restarting playback. Beep volume snaps to 5% steps and an audition beep plays on change. For cue-beep interval fields, 0 means off.
 
 ## Editor And Audio Polish (September 14)
 

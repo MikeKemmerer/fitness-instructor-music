@@ -198,7 +198,7 @@ describe('uploaded audio manager adapters', () => {
   });
 
   it('writes only editable metadata with quoted independent revision and exact intake once', async () => {
-    const harness = libraryHarness(); const value = { title: 'House practice', artist: '', bpm: 124 };
+    const harness = libraryHarness(); const value = { title: 'House practice', artist: '', bpm: 124, firstBeat: 0.25, gain: 1.2, loudnessLufs: -18.4, peakDbfs: -2.5, analyzedAt: '2026-01-02T03:04:05.000Z' };
     const intakeMetadata = { revision: 1, title: '', artist: '', filename: 'source.wav', duration: 30 };
     harness.fetcher.mockImplementation(async input => json(String(input).endsWith('/metadata')
       ? { metadata: { ...intakeMetadata, ...value, revision: 2 } } : { metadata: intakeMetadata }));
@@ -2316,13 +2316,11 @@ async function openCloudRoutine(): Promise<void> {
 }
 
 async function openManagedFillers(): Promise<AppNode> {
-  button(t('settings')).click();
+  button(t('library')).click();
   await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
-  const manager = appNodes.find(node => node.classList.contains('media-library'))!;
+  const manager = appNodes.find(node => node.classList.contains('media-library') && node.dataset.kind === 'filler')!;
   manager.open = true; manager.dispatchEvent(new Event('toggle'));
-  await vi.waitFor(() => expect(button(t('refreshAudio')).disabled).toBe(false));
-  manager.querySelectorAll('button').find(node => node.textContent === t('managedFillers'))!.click();
-  await vi.waitFor(() => expect(button(t('refreshAudio')).disabled).toBe(false));
+  await vi.waitFor(() => expect(manager.querySelectorAll('button').find(node => node.title === t('refreshAudio'))!.disabled).toBe(false));
   return manager;
 }
 
@@ -2591,7 +2589,7 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const { detectTrackBpm } = await import('../frontend/src/bpm');
     vi.mocked(detectTrackBpm).mockResolvedValue({ bpm: 120, firstBeat: 0, confidence: 0.6 });
     const original = structuredClone(appMocks.editor.routine);
-    button(t('settings')).click();
+    button(t('library')).click();
     await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
     const panel = appNodes.find(node => node.classList.contains('filler-library'))!;
     const select = panel.querySelectorAll('select')[0]!; select.value = recording.id; select.dispatchEvent(new Event('change'));
@@ -2987,8 +2985,9 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const snapshot = structuredClone(appMocks.editor.routine!);
     const manager = await openManagedFillers();
     const panel = appNodes.find(node => node.classList.contains('filler-library'))!;
-    const settings = appNodes.find(node => node.className === 'settings-panel')!;
-    expect(settings.children).toContain(manager); expect(manager.children).toContain(panel);
+    const library = appNodes.find(node => node.className === 'playlists-panel')!;
+    expect(library.children).toContain(manager); expect(manager.querySelectorAll('.filler-library')).toContain(panel);
+    expect(appNodes.find(node => node.className === 'settings-panel')!.querySelectorAll('.media-library')).toHaveLength(0);
     expect(appNodes.find(node => node.className === 'edit-panel')!.children).not.toContain(panel);
     expect(panel.hidden).toBe(false);
     const picker = manager.querySelectorAll('input').find(node => node.attributes.get('aria-label') === t('audioChooseFiles'))!;
@@ -3066,7 +3065,7 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const recording = { id: 'filler-a', name: '<Cached loop>', duration: 8, asset: app.data.asset };
     app.server.fillers = [recording];
     appMocks.getFillerRecordingBlob.mockResolvedValue(app.data.blob);
-    button(t('settings')).click();
+    button(t('library')).click();
     await vi.waitFor(() => expect(button(t('refreshFillers')).disabled).toBe(false));
     const panel = appNodes.find(node => node.classList.contains('filler-library'))!;
     const selector = panel.querySelectorAll('select')[0]!;
@@ -3095,9 +3094,9 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     expect(appMocks.preview.playFiller).toHaveBeenCalledTimes(2);
   });
 
-  it('hides filler management from players and performs no catalog GET on Settings or Edit', async () => {
+  it('hides filler management from players and performs no catalog GET on Library or Edit', async () => {
     const app = await bootCloudApp({ role: 'player' });
-    button(t('settings')).click();
+    button(t('library')).click();
     button(t('edit')).click();
     expect(appNodes.find(node => node.classList.contains('filler-library'))!.hidden).toBe(true);
     expect(button(t('uploadFiller')).disabled).toBe(true);
@@ -3129,7 +3128,7 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     else (await import('../frontend/src/cloud-client')).cloudClient.admitSession(session('editor', 'other'));
     importing.resolve({ id: 'local-filler', name: 'Loop', duration: 8, asset: app.data.asset });
     await new Promise<void>(resolve => setImmediate(resolve));
-    if (interruption === 'leave') button(t('settings')).click();
+    if (interruption === 'leave') button(t('library')).click();
     await vi.waitFor(() => expect(panel.getAttribute('aria-busy')).toBe('false'));
     expect(app.fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     expect(appMocks.removeFillerRecording).not.toHaveBeenCalled();

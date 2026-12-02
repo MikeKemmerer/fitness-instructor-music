@@ -32,6 +32,8 @@ There is no separate class name or Save class setup step.
 
 ### Playlists And Uploaded Audio
 
+The **Library** tab (formerly Playlists) stacks three collapsible sections:
+**Playlists**, **Songs** and **Fillers**. This part describes Playlists.
 The **Playlists** workspace edits reusable music lists independently of Routines.
 The playlist list is the main view: a compact toolbar has search, **Refresh
 playlists**, **Import from Plex** (Plex mark with an import arrow), **New music
@@ -44,7 +46,9 @@ name. The editor has Undo/Redo, Save and Close. Song rows show their number,
 duration, preview controls, move up/down (or drag the handle) and a one-line
 **Track level** slider with its percentage beside the label. Playlist editing
 has no class phases, cues, filler, cue beeps or BPM controls; existing stored BPM
-is retained. Save commits locally before attempting Cloud synchronization. Pending
+is retained. **Add track** offers the same three sources as a routine: **From audio
+library**, **From Plex** (single songs; the toolbar's **Import from Plex** still imports whole
+playlists) and **From this device**. Save commits locally before attempting Cloud synchronization. Pending
 saves and later unsaved edits remain distinct. Editing a playlist never silently
 changes a routine that already adopted its saved tracks.
 
@@ -54,11 +58,16 @@ the confirmation. Locked routines must be unlocked first; published views do not
 offer destructive editing. Routine deletion does not delete the uploaded music.
 **Remove from playlist** likewise removes only that song occurrence.
 
-Expand **Settings > Uploaded audio** to manage Songs and Fillers. Rows show
-available filename, title, artist, duration and BPM metadata, with Play/Pause,
-Stop, Edit and Delete. Unknown historical facts remain unknown. Upload selected
-files through the existing bounded audio-processing pipeline. Preview loads only
-the selected audio; browsing metadata does not download the entire library.
+Expand **Library > Songs** (or **Fillers**) to manage uploaded audio. Songs and
+Fillers are the same collapsible section with its own upload area (one file or a
+batch), search, and compact rows: title, artist, duration, **BPM** and **Level**,
+with Play/Pause, **Re-scan**, Edit and Delete icon buttons. Settings no longer has
+uploads. After an upload the app scans BPM and loudness once and saves them with the
+item ("Not scanned" appears until then); **Re-scan** replaces the saved values for
+that library item only. Adding a song from the library copies its saved BPM, first
+beat and level onto the new track as a snapshot, so re-scanning never changes tracks
+already in a routine or playlist. Unknown historical facts remain unknown. Preview
+loads only the selected audio; browsing metadata does not download the entire library.
 Metadata edits change future selections, not saved routine/playlist snapshots.
 Original filename and measured duration are read-only intake facts.
 
@@ -156,8 +165,8 @@ or replace the sounds in saved routines.
    To change one gap, use the **Filler** action in that song's header (accessible as
    **After [song name]**). Choose Inherit, None or Custom; Custom has independent
    sound, level, timed/held behavior and crossfade. The final song's outgoing rule
-   is retained but inactive. Upload custom recordings through
-   **Settings > Uploaded audio > Fillers**; referenced audio cannot be deleted.
+   is retained but inactive. Upload custom recordings in
+   **Library > Fillers**; referenced audio cannot be deleted.
    A summary below the song shows active custom sound, timed/held duration, level
    and fade even when collapsed. It follows that song on reorder. Disabled gaps
    and a last-song custom rule are explicitly marked inactive; returning to the
@@ -249,14 +258,45 @@ their BPM. Playlists do not expose BPM editing; existing known values, including
 legacy 100 BPM, are retained. Library BPM metadata can be edited in Uploaded audio
 for future selections without changing existing saved snapshots.
 
-Content-level sliders run **0-125%**, with the percentage shown beside the label. 100% is unity;
+Content-level sliders run **0-125%**, with the percentage shown beside the label. The
+slider is **linear**: its position is the percentage, so 50% sits halfway to 100%. 100% is unity;
 the normal color transitions toward red above 100%. This is linear amplitude, not
-perceived loudness. A stored legacy value above 125% remains audible at its actual
+perceived loudness. Dragging a Track level slider while a preview is playing changes the
+level of that preview immediately; playback is not stopped or restarted. A stored legacy value above 125% remains audible at its actual
 stored value and visibly warned, not silently reduced. Moving its slider explicitly
 sets a new value at or below 125%; that content edit can be undone. These controls
 cover routine songs, default/custom/announcement filler and playlist songs.
 Walk-in/out song levels come from the adopted playlist: change them on
 **Playlists**, then use **Refresh playlists** in the Routine phase to adopt them.
+
+#### Compact Track Panel
+
+Each song's detail panel uses the same three folding sections, all closed by default
+and each showing a one-line status when folded: **Analysis & levels**,
+**Fillers & fade** and **Cue beeps**. Nothing opens by itself. Open sections stay
+open while you edit.
+
+- **Tempo** (inside Analysis & levels) is two rows. Row 1: **Source** and **Playback**
+  side by side. Playback starts equal to Source; typing the source value (or
+  clearing the field) means "play at the source tempo" and stores no override.
+  Playback has - and + buttons. Row 2: **Detect**, **1/2x**, **2x** and **Tap**.
+  1/2x and 2x set the Source tempo to half or double (within 40-220). Changing
+  Playback while the song is previewing re-times the preview live.
+- **Level** shows **Track level** and **Analyze** on one line. A short result line and
+  **Apply** appear below it only after an analysis.
+- **Fillers & fade** (after-song rule) has one **Filler** menu (routine default, no
+  filler, custom filler), a **Fade style** menu and a **Beatmatch** switch. Its
+  summary reads like "Sweet fade, beatmatch on".
+- **Cue beeps** has **Repeat**, **Countdown @** and **Single warning** on one line
+  (they wrap only on very narrow screens). Each takes seconds with a trailing "s" and
+  - / + buttons; 0, an empty field or stepping down to zero shows **off**. The beep
+  volume slider moves in 5% steps and plays a beep at the chosen volume when you
+  release it or press a key.
+
+Switches (Beatmatch, "First beat is intentionally 0") are on/off toggles, not
+checkboxes, and every dialog (save/discard, rename, duplicate, import name) shares
+one button row that wraps and, on phones, stacks; the destructive choice such as
+Discard sits apart from the primary one.
 
 Full-track BS.1770/EBU R128 measurement is separate from the new recommendation:
 reference **-8 LUFS**, with a **+/-3 LU deadband (-11 to -5 LUFS, inclusive)**. Normal material
@@ -337,6 +377,11 @@ stale-revision conflict. No separate setup reference needs updating.
    the latest saved version of a linked playlist) or reselect it, then Save.
    If walk-in and walk-out use the same playlist, a notice reminds you that changing
    its order affects both; it disappears when the choices differ.
+   Each phase section is collapsed when the routine loads, even when enabled; the
+   summary shows the chosen playlist and song count. A **Volume** slider (0–125%,
+   linear, default 100%) sets the whole phase level; it is stored only when not 100%.
+   The playlist list appears instantly from the on-device playlist catalog (also
+   offline); entries needing the Cloud are disabled while disconnected.
    An enabled playlist without a selection blocks Save/preparation.
 4. Each enabled filler section has independent sound, level and tempo controls
    where applicable. Pre/post-routine filler holds until the instructor advances.
@@ -396,7 +441,7 @@ when applicable. Its save/history is
 independent of the open Routine; return to that Routine to adopt the saved playlist
 explicitly. Library changes never silently update adopted songs or levels.
 
-**Custom filler:** Settings > Filler library > select a recording > Analyze filler
+**Custom filler:** Library > Fillers > Filler library > select a recording > Analyze filler
 BPM. Review confidence, correct Recording BPM manually if needed, then Apply BPM
 metadata. This stores analysis separately from immutable audio; an inconclusive
 result stays unknown. Built-ins show generator BPM without analysis. The bundled
@@ -404,7 +449,7 @@ lo-fi recording is pinned at measured 120 BPM, with moderate confidence and a
 plausible half-time reading of 60; this is not a guaranteed musical downbeat.
 Its 16-second audio always plays at original tempo. Analyze level is advisory;
 set per-use filler gain in the Routine. Uploaded filler deletion belongs in
-**Settings > Uploaded audio > Fillers** and is blocked while referenced; it is
+**Library > Fillers** and is blocked while referenced; it is
 not an archive-in-use operation or physical storage purge.
 
 **Cue sheets:** use the **Share** icon beside the routine title, choose Excel or

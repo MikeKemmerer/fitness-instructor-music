@@ -1,4 +1,4 @@
-import { Check, CloudUpload, Pause, Pencil, Play, RefreshCw, Square, Trash2, X } from 'lucide';
+import { Check, CloudUpload, Pause, Pencil, Play, RefreshCw, ScanLine, Trash2, X } from 'lucide';
 import type { CloudRoutine, LibraryUsagePage, ManagedAudioItem } from '../../shared/cloud-contract';
 import type { CloudMusicPlaylist, MusicPlaylist } from '../../shared/class-plan';
 import type { AudioPreview } from '../../shared/preview-contract';
@@ -8,8 +8,9 @@ import { captureCloudIdentity, CloudRequestError, getCloudContext, getCloudRole,
 import { cloudHash, validateLibraryIntakeDuration, validateLibraryIntakeFilename, type createCloudLibrary, type CloudTransfer } from './cloud-library';
 import { cloudErrorMessage } from './cloud-ui';
 import { audioDuration } from './audio-library-picker';
+import { pickAnalysis, type LibraryAnalysis } from './library-analysis';
 import { formatNumber, formatTime, t } from './i18n';
-import { element, field, iconButton } from './ui';
+import { dialogActions, element, field, iconButton, sectionDisclosure } from './ui';
 
 export type KnownAudioEnvelope = CloudRoutine | CloudMusicPlaylist;
 export type LocalAudioUsage = Pick<LibraryUsagePage, 'references' | 'complete'>;
@@ -54,6 +55,8 @@ export async function checkLocalAudioUsage(item: ManagedAudioItem, known: KnownA
 }
 
 export interface MediaLibraryContext {
+  /** Fixed for the life of the component: Songs and Fillers are two instances with identical behaviour. */
+  kind: ManagedAudioItem['kind'];
   hosted: boolean;
   cloud: ReturnType<typeof createCloudLibrary>;
   preview: AudioPreview;
@@ -65,20 +68,22 @@ export interface MediaLibraryContext {
   changed(): void;
   catalog?(items: ManagedAudioItem[]): void;
   localUsage?(item: ManagedAudioItem, assert: () => void): Promise<LocalAudioUsage>;
+  /** Scans BPM + loudness of audio that is already cached under `trackId`; must resolve to a valid (possibly empty) snapshot. */
+  scan?(trackId: string, duration: number | undefined): Promise<LibraryAnalysis>;
 }
 
 export function createMediaLibrary(context: MediaLibraryContext) {
-  const root = element('details', 'settings-section media-library');
-  root.append(element('summary', '', t('uploadedAudio')));
-  const tabs = element('div', 'segmented'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', t('uploadedAudio'));
+  const kind = context.kind;
+  const section = sectionDisclosure(t(kind === 'song' ? 'managedSongs' : 'managedFillers'), 'media-library', '');
+  const root = section.element;
+  root.dataset.kind = kind;
   const search = element('input'); search.type = 'search'; search.setAttribute('aria-label', t('searchAudio'));
   const status = element('p', 'media-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  const rows = element('div', 'media-table'); rows.setAttribute('role', 'table'); rows.setAttribute('aria-label', t('uploadedAudio'));
-  const panel = element('div'); panel.id = 'managed-audio-panel'; panel.setAttribute('role', 'tabpanel');
+  const rows = element('div', 'media-table'); rows.setAttribute('role', 'list'); rows.setAttribute('aria-label', t(kind === 'song' ? 'managedSongs' : 'managedFillers'));
+  const panel = element('div', 'media-panel'); panel.id = `managed-audio-${kind}`;
   const progress = element('progress'); progress.max = 100; progress.hidden = true; progress.setAttribute('aria-label', t('cloudWorking'));
   const files = element('input'); files.type = 'file'; files.multiple = true; files.accept = 'audio/*,.opus,.mp3,.m4a,.aac,.wav,.ogg,.flac,.webm';
   files.setAttribute('aria-label', t('audioChooseFiles'));
-  let kind: ManagedAudioItem['kind'] = 'song';
   let items: ManagedAudioItem[] = [];
   let cursor: string | undefined;
   let loaded = false;
@@ -103,6 +108,7 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     intakeRevision?: number;
     intakeAttempted?: boolean;
     metadataAttempted?: boolean;
+    analysis?: LibraryAnalysis;
   };
   let batch: PendingUpload[] = [];
   const author = () => context.hosted && ['owner', 'editor'].includes(getCloudRole() ?? '');
@@ -166,21 +172,6 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   const moreBottom = iconButton(t('moreAudio'), RefreshCw, loadMore, true);
   const pendingBatch = () => batch.some(entry => entry.phase !== 'done');
   const cancel = iconButton(t('cancel'), X, () => { controller?.abort(); stopPreview(); status.textContent = t(pendingBatch() ? 'audioBatchCancelled' : 'audioCheckIncomplete'); }, true);
-  const tabButtons = new Map<ManagedAudioItem['kind'], HTMLButtonElement>();
-  for (const mode of ['song', 'filler'] as const) {
-    const button = element('button', '', t(mode === 'song' ? 'managedSongs' : 'managedFillers')); button.type = 'button';
-    button.id = `managed-audio-${mode}`; button.setAttribute('role', 'tab'); button.setAttribute('aria-controls', panel.id);
-    button.addEventListener('click', () => {
-      if (kind === mode || (context.busy() && !controller)) return;
-      controller?.abort(); stopPreview(); closeDialog?.(); kind = mode; items = []; cursor = undefined; loaded = false; loadRequested = false; render(); void refresh();
-    });
-    button.addEventListener('keydown', event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault(); const target = event.key === 'Home' ? 'song' : event.key === 'End' ? 'filler' : mode === 'song' ? 'filler' : 'song';
-      tabButtons.get(target)?.click(); tabButtons.get(target)?.focus();
-    });
-    tabButtons.set(mode, button); tabs.append(button);
-  }
   const openDialog = (label: string) => {
     closeDialog?.(); stopPreview();
     const dialog = element('dialog', 'library-dialog media-dialog'); dialog.setAttribute('aria-label', label);
@@ -190,7 +181,7 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     closeDialog = dismiss;
     dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
     dialog.append(element('h2', '', label), feedback);
-    root.append(dialog); dialog.showModal();
+    section.body.append(dialog); dialog.showModal();
     return { dialog, feedback, dismiss, current: () => closeDialog === dismiss };
   };
   const edit = (item: ManagedAudioItem) => {
@@ -203,7 +194,9 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     let conflict = false;
     const save = iconButton(t('saveChanges'), Check, () => {
       if (!current() || blocked() || conflict) return;
-      const value = { title: title.value, artist: artist.value, ...(bpm.value.trim() ? { bpm: Number(bpm.value) } : {}) };
+      const value = { title: title.value, artist: artist.value, ...pickAnalysis(item.metadata), ...(bpm.value.trim() ? { bpm: Number(bpm.value) } : {}) };
+      // The server REPLACES analysis: clearing the field really removes bpm, everything else is resent unchanged.
+      if (!bpm.value.trim()) delete (value as { bpm?: number }).bpm;
       if (value.title.length > 300 || value.artist.length > 300 || (value.bpm !== undefined && (!Number.isFinite(value.bpm) || value.bpm < 40 || value.bpm > 220))) {
         feedback.textContent = t('audioMetadataInvalid'); return;
       }
@@ -236,7 +229,7 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     }, true); reload.hidden = true;
     dialog.append(element('p', 'muted', t('audioMetadataScope')),
       element('p', '', `${t('audioFilename')}: ${item.metadata.filename ?? t('unknownValue')} / ${t('playlistDuration')}: ${item.metadata.duration === undefined ? t('unknownValue') : formatTime(item.metadata.duration)}`),
-      field(t('audioTitle'), title), field(t('audioArtist'), artist), field(t('audioBpm'), bpm), save, reload, iconButton(t('cancel'), X, dismiss, true));
+      field(t('audioTitle'), title), field(t('audioArtist'), artist), field(t('audioBpm'), bpm), dialogActions(save, reload, iconButton(t('cancel'), X, dismiss, true)));
     title.focus();
   };
   const remove = (item: ManagedAudioItem) => {
@@ -307,8 +300,32 @@ export function createMediaLibrary(context: MediaLibraryContext) {
       else void run(check);
     }, true); continueCheck.hidden = true;
     dialog.append(element('p', '', item.metadata.title || item.metadata.filename || item.id), element('p', 'muted', t('audioDeleteScope')), references,
-      confirmDelete, continueCheck, iconButton(t('cancel'), X, dismiss, true));
+      dialogActions(iconButton(t('cancel'), X, dismiss, true), continueCheck, confirmDelete));
     void run(check);
+  };
+  const scanItem = async (trackId: string, duration: number | undefined, assert: () => void): Promise<LibraryAnalysis> => {
+    if (!context.scan) return {};
+    const analysis = await context.scan(trackId, duration); assert();
+    return pickAnalysis(analysis);
+  };
+  // Re-scan replaces the saved analysis of this library item only; tracks already copied into routines/playlists keep their snapshot.
+  const rescan = (item: ManagedAudioItem) => {
+    if (blocked() || !online() || !context.scan) return;
+    void run(async (transfer, assert) => {
+      stopPreview();
+      const label = item.metadata.title || item.metadata.filename || item.id;
+      status.textContent = t('audioScanning', { name: label });
+      const id = item.recording ? `filler-${item.asset.id}` : `library-${item.asset.id}`;
+      const track: Track = { id, title: label, duration: item.metadata.duration ?? item.recording?.duration ?? 0, firstBeat: 0, cues: [], bodyArea: '' };
+      if (item.recording) await context.cloud.ensureFiller(item.recording, transfer);
+      else await context.cloud.downloadTracks([track], { [id]: item.asset }, transfer);
+      assert();
+      const analysis = await scanItem(id, track.duration || undefined, assert);
+      if (!Object.keys(analysis).length) { status.textContent = t('audioScanFailed'); return; }
+      item.metadata = await context.cloud.putLibraryMetadata(item.kind, item.id, item.metadata.revision,
+        { title: item.metadata.title, artist: item.metadata.artist, ...analysis }, transfer); assert();
+      context.catalog?.(items); status.textContent = t('audioScanned', { name: label });
+    });
   };
   const preview = (item: ManagedAudioItem) => {
     if (blocked() || !online()) return;
@@ -345,7 +362,7 @@ export function createMediaLibrary(context: MediaLibraryContext) {
       const intakeMatches = (metadata: ManagedAudioItem['metadata']) => metadata.revision >= 1
         && metadata.filename === filename && metadata.duration === duration();
       const desiredMatches = (metadata: ManagedAudioItem['metadata']) => metadata.title === desired().title
-        && metadata.artist === desired().artist && metadata.bpm === undefined;
+        && metadata.artist === desired().artist && metadata.bpm === entry.analysis?.bpm;
       if (entry.phase === 'asset') {
         if (entry.kind === 'song') {
           if (!entry.track) {
@@ -418,8 +435,15 @@ export function createMediaLibrary(context: MediaLibraryContext) {
             }
           }
           if (entry.phase === 'metadata') {
+            // Scan once per upload, before the single metadata PUT, so BPM + loudness are saved with the item.
+            if (!entry.analysis) {
+              status.textContent = t('audioScanning', { name: filename });
+              try { entry.analysis = await scanItem(entry.track ? entry.track.id : `filler-${item.asset.id}`, duration(), assert); }
+              catch (error) { if (transfer.signal?.aborted) throw error; entry.analysis = {}; }
+              assert();
+            }
             entry.metadataAttempted = true;
-            item.metadata = await context.cloud.putLibraryMetadata(item.kind, item.id, entry.intakeRevision!, desired(), transfer); assert();
+            item.metadata = await context.cloud.putLibraryMetadata(item.kind, item.id, entry.intakeRevision!, { ...desired(), ...entry.analysis }, transfer); assert();
             entry.phase = 'done';
           }
         }
@@ -464,13 +488,9 @@ export function createMediaLibrary(context: MediaLibraryContext) {
     resume.hidden = !pendingBatch(); resume.disabled = unavailable;
     cancel.hidden = !controller; cancel.disabled = controller?.signal.aborted ?? false;
     root.setAttribute('aria-busy', String(!!controller));
-    panel.setAttribute('aria-labelledby', `managed-audio-${kind}`);
-    for (const [mode, button] of tabButtons) {
-      button.setAttribute('aria-selected', String(mode === kind)); button.tabIndex = mode === kind ? 0 : -1;
-      button.disabled = context.busy() && !controller;
-    }
     upload.title = t(kind === 'song' ? 'uploadAudio' : 'uploadFillers'); upload.setAttribute('aria-label', upload.title);
     const uploadLabel = upload.querySelector('span'); if (uploadLabel) uploadLabel.textContent = upload.title;
+    section.setStatus(items.length ? t('libraryItemCount', { count: items.length }) : '');
     if (!online()) status.textContent = t('audioOffline');
     if (active() && !loaded && !loadRequested && !unavailable) queueMicrotask(() => {
       if (active() && !loadRequested && !blocked()) void refresh();
@@ -478,32 +498,33 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   }
   function render() {
     rows.replaceChildren();
-    const header = element('div', 'media-row media-heading'); header.setAttribute('role', 'row');
-    for (const label of ['audioFilename', 'audioTitle', 'audioArtist', 'playlistDuration', 'audioBpm', 'audioActions'] as const) {
-      const cell = element('div', '', t(label)); cell.setAttribute('role', 'columnheader'); header.append(cell);
-    }
-    rows.append(header);
     const query = search.value.trim().toLocaleLowerCase('en-US');
     let matches = 0;
     for (const item of items) {
       const metadata = item.metadata;
       if (query && ![metadata.title, metadata.artist, metadata.filename ?? ''].some(value => value.toLocaleLowerCase('en-US').includes(query))) continue;
       matches++;
-      const row = element('div', 'media-row'); row.setAttribute('role', 'row');
-      for (const [label, value] of [[t('audioFilename'), metadata.filename], [t('audioTitle'), metadata.title], [t('audioArtist'), metadata.artist],
-        [t('playlistDuration'), metadata.duration === undefined ? undefined : formatTime(metadata.duration)], [t('audioBpm'), metadata.bpm === undefined ? undefined : formatNumber(metadata.bpm)]]) {
-        const cell = element('div', 'media-cell', value || t('unknownValue')); cell.setAttribute('role', 'cell'); cell.dataset.label = label; row.append(cell);
-        if (label === t('playlistDuration') && value === undefined) {
-          // The stored metadata never recorded a duration; if the audio is already cached on this
-          // device (no network fetch), decode it once to show the real duration instead of "Unknown".
-          const assetId = item.recording ? `filler-${item.asset.id}` : `library-${item.asset.id}`;
-          void offline.getTrackBlob(assetId).then(blob => blob && audioDuration(blob, new AbortController().signal)).then(seconds => {
-            if (disposed || !cell.isConnected || !seconds) return;
-            cell.textContent = formatTime(seconds);
-          }).catch(() => {});
-        }
+      const row = element('div', 'media-row'); row.setAttribute('role', 'listitem');
+      const main = element('div', 'media-main');
+      main.append(element('strong', 'media-title', metadata.title || metadata.filename || t('untitledAudio')));
+      const facts = element('span', 'media-facts');
+      const duration = element('span', 'media-fact', metadata.duration === undefined ? t('unknownDuration') : formatTime(metadata.duration));
+      const parts: HTMLElement[] = [duration];
+      if (metadata.artist) parts.unshift(element('span', 'media-fact', metadata.artist));
+      if (metadata.bpm !== undefined) parts.push(element('span', 'media-fact', t('libraryRowBpm', { bpm: formatNumber(metadata.bpm) })));
+      if (metadata.gain !== undefined) parts.push(element('span', 'media-fact', t('libraryRowLevel', { percent: formatNumber(Math.round(metadata.gain * 100)) })));
+      else if (context.scan) parts.push(element('span', 'media-fact muted', t('libraryNotScanned')));
+      facts.append(...parts); main.append(facts); row.append(main);
+      if (metadata.duration === undefined) {
+        // The stored metadata never recorded a duration; if the audio is already cached on this
+        // device (no network fetch), decode it once to show the real duration instead of "Unknown".
+        const assetId = item.recording ? `filler-${item.asset.id}` : `library-${item.asset.id}`;
+        void offline.getTrackBlob(assetId).then(blob => blob && audioDuration(blob, new AbortController().signal)).then(seconds => {
+          if (disposed || !duration.isConnected || !seconds) return;
+          duration.textContent = formatTime(seconds);
+        }).catch(() => {});
       }
-      const controls = element('div', 'media-actions'); controls.setAttribute('role', 'cell');
+      const controls = element('div', 'media-actions');
       const id = item.recording ? `filler-${item.asset.id}` : `library-${item.asset.id}`;
       const owned = previewId === id;
       const playing = owned && (previewLoading || context.preview.getState().playing || context.preview.getState().loading);
@@ -511,11 +532,12 @@ export function createMediaLibrary(context: MediaLibraryContext) {
         if (playing) { if (previewLoading) controller?.abort(); stopPreview(true); render(); } else preview(item);
       });
       play.disabled = !playing && (blocked() || !online());
-      const stop = iconButton(t('stop'), Square, () => { if (owned) { controller?.abort(); stopPreview(); render(); } }); stop.disabled = !owned;
+      const scan = iconButton(t('rescanAudio'), ScanLine, () => rescan(item));
+      scan.hidden = !context.scan;
       const editButton = iconButton(t('editAudio'), Pencil, () => edit(item));
       const deleteButton = iconButton(t('deleteAudio'), Trash2, () => remove(item));
-      editButton.disabled = deleteButton.disabled = blocked() || !online();
-      controls.append(play, stop, editButton, deleteButton); row.append(controls); rows.append(row);
+      scan.disabled = editButton.disabled = deleteButton.disabled = blocked() || !online();
+      controls.append(play, scan, editButton, deleteButton); row.append(controls); rows.append(row);
     }
     if (!matches) rows.append(element('p', 'muted', t(loaded && !items.length ? 'audioNoUploads' : 'noAudioMatches')));
     sync();
@@ -523,7 +545,7 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   search.addEventListener('input', render); files.addEventListener('change', sync);
   const tools = element('div', 'media-tools'); tools.append(field(t('searchAudio'), search), refreshButton, more);
   const intake = element('div', 'media-intake'); intake.append(files, upload, resume, cancel);
-  panel.append(tools, rows, moreBottom, intake, progress, status); root.append(tabs, panel);
+  panel.append(tools, rows, moreBottom, intake, progress, status); section.body.append(panel);
   root.addEventListener('toggle', () => {
     if (!root.open) leave(); else { render(); if (!loaded) void refresh(); }
   });
@@ -538,5 +560,5 @@ export function createMediaLibrary(context: MediaLibraryContext) {
   const unsubscribeIdentity = subscribeCloudSession(() => { sync(); if (!disposed) render(); });
   function leave() { controller?.abort(); stopPreview(); closeDialog?.(); }
   sync();
-  return { element: root, refresh, sync, leave, dispose() { leave(); disposed = true; unsubscribe(); unsubscribeIdentity(); items = []; batch = []; } };
+  return { element: root, body: section.body, refresh, sync, leave, dispose() { leave(); disposed = true; unsubscribe(); unsubscribeIdentity(); items = []; batch = []; } };
 }

@@ -25,7 +25,7 @@ const storage = vi.hoisted(() => ({
   onRequest: undefined as ((store: string, method: string) => void | Promise<void>) | undefined,
 }));
 const stores = vi.hoisted(() => ({
-  playlistWorkingCopies: new Map<string, unknown>(),
+  playlistWorkingCopies: new Map<string, unknown>(), playlistCatalog: new Map<string, unknown>(),
   routineWorkingCopies: new Map<string, unknown>(), cloudRoutineEnvelopes: new Map<string, unknown>(),
   draftRecovery: new Map<string, unknown>(),
   tracks: new Map<string, unknown>(), routines: new Map<string, unknown>(), meta: new Map<string, unknown>(),
@@ -153,7 +153,7 @@ import {
   acknowledgePlaylistWorkingCopy, reconcilePlaylistWorkingCopy, deletePlaylistWorkingCopy, deletePlaylistAndWorkingCopy,
   getActivePlaylistSelection, setActivePlaylistSelection, clearActivePlaylistSelection,
   listMusicPlaylistPublications, listCachedMusicPlaylists, type PlaylistWorkingCopy,
-  inspectLocalAudioReferences,
+  inspectLocalAudioReferences, listPlaylistCatalog,
 } from '../frontend/src/offline';
 
 beforeEach(() => {
@@ -272,7 +272,7 @@ describe('local audio reference inspection', () => {
   let requests: string[];
 
   beforeEach(() => {
-    storage.version = 8;
+    storage.version = 9;
     requests = [];
     storage.onRequest = (store, method) => {
       requests.push(`${store}:${method}`);
@@ -694,7 +694,7 @@ describe('private draft recovery', () => {
     value.value.name = 'Changed caller';
     const records = await listDraftRecoveries();
     expect(records[0].value.name).not.toBe('Changed caller');
-    expect(storage.version).toBe(8); expect(stores.routines.size).toBe(0);
+    expect(storage.version).toBe(9); expect(stores.routines.size).toBe(0);
     expect(stores.tracks.size).toBe(0);
     await removeDraftRecovery(records[0].id, records[0].updatedAt);
     expect(await listDraftRecoveries()).toEqual([]);
@@ -805,7 +805,7 @@ describe('playlist working copies', () => {
     return (await getPlaylistWorkingCopy(saved.envelope.playlist.id))!;
   };
 
-  it('adds only the v8 store while retaining every v7 store and exact legacy revision', async () => {
+  it('adds only the v8 and v9 stores while retaining every v7 store and exact legacy revision', async () => {
     storage.version = 7;
     const legacy = { ...newMusicPlaylist(), schemaVersion: 1 as const, revision: 9 };
     stores.musicPlaylists.set(legacy.id, legacy);
@@ -814,10 +814,42 @@ describe('playlist working copies', () => {
     stores.tracks.set('private', { blob: new Blob(['synthetic']), bytes: 9 });
     const before = structuredClone(stores);
     expect(await listPlaylistWorkingCopies()).toEqual([]);
-    expect(storage.created).toEqual(['playlistWorkingCopies']);
-    expect(storage.version).toBe(8);
+    expect(storage.created).toEqual(['playlistWorkingCopies', 'playlistCatalog']);
+    expect(storage.version).toBe(9);
     expect(stores).toEqual(before);
     expect(await getMusicPlaylist(legacy.id, 9)).toEqual(legacy);
+  });
+
+  it('upgrades v8 keeping all data and lists a legacy playlist from the lazily rebuilt catalog', async () => {
+    storage.version = 8;
+    const legacy = { ...newMusicPlaylist(), name: 'Legacy walk-in', schemaVersion: 1 as const, revision: 4 };
+    stores.musicPlaylists.set(legacy.id, legacy);
+    stores.routines.set('routine', newRoutine());
+    const before = structuredClone(stores);
+    expect(await listPlaylistCatalog()).toMatchObject([{ id: legacy.id, name: 'Legacy walk-in', revision: 4, source: 'local', trackCount: 0 }]);
+    expect(storage.created).toEqual(['playlistCatalog']);
+    expect(storage.version).toBe(9);
+    expect(stores.musicPlaylists).toEqual(before.musicPlaylists);
+    expect(stores.routines).toEqual(before.routines);
+  });
+
+  it('keeps the name catalog consistent through save, rename, cache, sync and delete', async () => {
+    const value = envelope();
+    value.playlist.name = 'First name';
+    const saved = await savePlaylistWorkingCopy(value, options);
+    const id = saved.envelope.playlist.id;
+    expect(await listPlaylistCatalog()).toEqual([{ id, name: 'First name', revision: saved.envelope.playlist.revision,
+      source: 'cloud-draft', trackCount: 1, updatedAt: saved.savedAt }]);
+    const renamed = structuredClone(saved.envelope);
+    renamed.playlist.name = 'Renamed';
+    await savePlaylistWorkingCopy(renamed, { ...options, expectedLocalVersion: 1, cloudBaseRevision: null });
+    expect((await listPlaylistCatalog()).map(entry => entry.name)).toEqual(['Renamed']);
+    const local = await saveMusicPlaylist({ ...newMusicPlaylist(), name: 'Local one' }, null);
+    expect((await listPlaylistCatalog()).map(entry => `${entry.source}:${entry.name}`).sort()).toEqual(['cloud-draft:Renamed', 'local:Local one']);
+    await deleteMusicPlaylist(local.id, local.revision);
+    await deletePlaylistAndWorkingCopy(id, null, 2);
+    expect(await listPlaylistCatalog()).toEqual([]);
+    expect(stores.playlistCatalog.size).toBe(0);
   });
 
   it.each([1, 2] as const)('retains schema %s, unknown BPM, legacy gain and imported descriptor IDs', async schemaVersion => {
@@ -1515,7 +1547,7 @@ describe('unified durable working copies', () => {
     stores.tracks.set('audio', { bytes: 44 });
     const previous = [structuredClone(stores.routines), structuredClone(stores.draftRecovery), structuredClone(stores.tracks)];
     await saveRoutineWorkingCopy(envelope(), options);
-    expect(storage.version).toBe(8);
+    expect(storage.version).toBe(9);
     expect([stores.routines, stores.draftRecovery, stores.tracks]).toEqual(previous);
   });
 
@@ -2287,7 +2319,7 @@ describe('local package storage', () => {
     expect(await getRoutine()).toEqual(legacy);
     expect(await getRoutine(id)).toEqual(legacy);
     expect(await listRoutines()).toEqual([legacy]);
-    expect(storage.version).toBe(8);
+    expect(storage.version).toBe(9);
     expect(stores.meta.get('active')).toBe(id);
     expect(stores.tracks.has('legacy-track')).toBe(true);
   });
@@ -2371,7 +2403,7 @@ describe('local routine publication and deletion', () => {
     expect(unlocked).toMatchObject({ revision: 8, locked: false, published: false });
     expect(await getRoutine(legacy.id, 7)).toEqual(legacy);
     expect(await getRoutine(legacy.id, 7, false)).toEqual(head);
-    expect(storage.version).toBe(8);
+    expect(storage.version).toBe(9);
   });
 
   it('requires explicit publication and rejects empty routines without moving the head', async () => {
@@ -2488,7 +2520,7 @@ describe('local routine publication and deletion', () => {
     const reloaded = await import('../frontend/src/offline');
     expect(await reloaded.getRoutine(saved.id)).toBeNull();
     expect(await reloaded.getRoutine(saved.id, 2)).toEqual(publication);
-    expect(storage.version).toBe(8);
+    expect(storage.version).toBe(9);
   });
 });
 
@@ -2741,7 +2773,7 @@ describe('cloud package storage', () => {
     const pending = cacheCloudRoutine(cloud);
     cloud.name = 'Mutated after invocation';
     await pending;
-    expect(storage.version).toBe(8);
+    expect(storage.version).toBe(9);
     expect(await getRoutine()).toEqual(local);
     expect(await listRoutines()).toEqual([local]);
     expect(await getCloudRoutine(local.id)).toEqual(expected);
@@ -2935,7 +2967,7 @@ describe('custom filler storage', () => {
     stores.tracks.set('existing', { blob, bytes: blob.size, duration: 2, sha256: await sha256(blob) });
     if (version === 3) stores.cloudRoutines.set(routine.id, routine);
     expect(await listFillerRecordings()).toEqual([]);
-    expect(storage.version).toBe(8);
+    expect(storage.version).toBe(9);
     expect(await getRoutine()).toEqual(routine);
     expect(await (await getTrackBlob('existing'))!.arrayBuffer()).toEqual(await blob.arrayBuffer());
     if (version === 3) expect(await getCloudRoutine(routine.id)).toEqual(routine);

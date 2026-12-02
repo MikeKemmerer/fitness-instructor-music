@@ -11,7 +11,7 @@ in `shared/cloud-contract.ts`.
 | --- | --- |
 | `GET /api/library/{songs,fillers}?cursor=...` | Author-only completed, non-deleted metadata page. |
 | `GET /api/library/{songs,fillers}/{id}/metadata` | `{metadata}`, quoted metadata ETag; unknown initial revision 0. |
-| `PUT .../{id}/metadata` | Exactly `{title,artist,bpm?}`, quoted If-Match; returns `{metadata}`. |
+| `PUT .../{id}/metadata` | Exactly `{title,artist}` plus optional `bpm`, `firstBeat`, `gain`, `loudnessLufs`, `peakDbfs`, `analyzedAt` (validated by `validateLibraryAnalysis`; replace semantics, absent clears), quoted If-Match; returns `{metadata}`. |
 | `PUT .../{id}/intake` | Exactly `{filename,duration}`, If-Match `"0"`, only before metadata exists; returns revision 1. |
 | `GET .../{id}/usage?cursor=...` | Bounded references, completeness and optional cursor; informational only. |
 | `DELETE .../{id}` | Empty body, metadata If-Match; 200 `{deleted:true,bytesRetained:true}`, 202 `{pending:true}`, or explicit failure. |

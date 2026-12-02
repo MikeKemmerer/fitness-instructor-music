@@ -181,13 +181,14 @@ function sequenceFillerSummary(filler: Filler): string {
 
 function sequenceSummary(routine: Routine): string | undefined {
   if (!routine.sequence) return undefined;
-  const { crossfade, before, after, walkIn, walkOut } = routine.sequence;
+  const { crossfade, before, after, walkIn, walkOut, walkInGain, walkOutGain } = routine.sequence;
+  const volume = (gain: number | undefined) => gain === undefined || gain === 1 ? '' : ` @ ${t('phaseVolumePercent', { percent: Math.round(gain * 100) })}`;
   const parts = [
     `${t('crossfade')}: ${t('exportSeconds', { seconds: round2(crossfade) ?? crossfade })}`,
-    walkIn ? `${t('phaseWalkIn')}: ${walkIn.name} (${walkIn.tracks.length})` : undefined,
+    walkIn ? `${t('phaseWalkIn')}: ${walkIn.name} (${walkIn.tracks.length})${volume(walkInGain)}` : undefined,
     before ? `${t('phaseBefore')}: ${sequenceFillerSummary(before)}` : undefined,
     after ? `${t('phaseAfter')}: ${sequenceFillerSummary(after)}` : undefined,
-    walkOut ? `${t('phaseWalkOut')}: ${walkOut.name} (${walkOut.tracks.length})` : undefined,
+    walkOut ? `${t('phaseWalkOut')}: ${walkOut.name} (${walkOut.tracks.length})${volume(walkOutGain)}` : undefined,
   ].filter((part): part is string => part !== undefined);
   return parts.join(' \u2022 ');
 }

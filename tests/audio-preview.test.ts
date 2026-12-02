@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAudioPreview } from '../frontend/src/audio-preview';
+import { createAudioPreview, type LiveAudioPreview } from '../frontend/src/audio-preview';
 import { generateLoopSamples } from '../frontend/src/offline';
 import { newRoutine, type Filler, type FillerRecording, type Track } from '../shared/routine';
-import type { AudioPreview } from '../shared/preview-contract';
 
 const storage = vi.hoisted(() => ({ get: vi.fn() }));
 const recording = vi.hoisted(() => ({ get: vi.fn(), blob: vi.fn(), decode: vi.fn() }));
+const tempo = vi.hoisted(() => ({ render: vi.fn() }));
+vi.mock('../frontend/src/tempo-stretch', async original => ({
+  ...await original<typeof import('../frontend/src/tempo-stretch')>(), renderTempoTrack: tempo.render,
+}));
 vi.mock('../frontend/src/filler-audio', async original => {
   const actual = await original<typeof import('../frontend/src/filler-audio')>();
   return { ...actual, getFillerBuffer: (...args: Parameters<typeof actual.getFillerBuffer>) =>
@@ -40,6 +43,8 @@ interface MockGain {
   gain: {
     setValueAtTime: ReturnType<typeof vi.fn>;
     linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+    setTargetAtTime: ReturnType<typeof vi.fn>;
+    cancelScheduledValues: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -50,6 +55,7 @@ class Context {
   destination = {};
   onstatechange: (() => void) | null = null;
   sources: Source[] = [];
+  oscillators: (Source & { frequency: { value: number } })[] = [];
   buffers: MockBuffer[] = [];
   gains: MockGain[] = [];
   constructor() { Context.instances.push(this); }
@@ -57,8 +63,15 @@ class Context {
   close = vi.fn(async () => { this.state = 'closed'; });
   decodeAudioData = vi.fn(async () => ({ duration: 20, length: 882000, numberOfChannels: 1 }));
   createBufferSource() { const source = new Source(); this.sources.push(source); return source; }
+  createOscillator() {
+    const oscillator = Object.assign(new Source(), { frequency: { value: 0 } });
+    this.oscillators.push(oscillator);
+    return oscillator;
+  }
   createGain(): MockGain {
-    const gain = { connect: vi.fn(), disconnect: vi.fn(), gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() } };
+    const gain = { connect: vi.fn(), disconnect: vi.fn(), gain: {
+      setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), setTargetAtTime: vi.fn(), cancelScheduledValues: vi.fn(),
+    } };
     this.gains.push(gain);
     return gain;
   }
@@ -77,7 +90,7 @@ const deferred = <Value>() => {
 };
 
 describe('editor audio preview', () => {
-  let preview: AudioPreview;
+  let preview: LiveAudioPreview;
   const onStart = vi.fn();
   const customFiller = (gain = 1): Filler & { recording: FillerRecording } => ({ ...newRoutine().filler, sound: 'recording', gain, recording: {
     id: crypto.randomUUID(), name: 'Synthetic custom audition', duration: 16,
@@ -88,6 +101,7 @@ describe('editor audio preview', () => {
     recording.blob.mockReset().mockResolvedValue(new Blob([new Uint8Array(64)], { type: 'audio/wav' }));
     recording.decode.mockReset().mockResolvedValue({ duration: 16, length: 705600, numberOfChannels: 1 });
     Context.instances = [];
+    tempo.render.mockReset();
     onStart.mockClear();
     storage.get.mockReset().mockResolvedValue(new Blob(['synthetic']));
     vi.stubGlobal('AudioContext', Context);
@@ -96,7 +110,109 @@ describe('editor audio preview', () => {
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     preview = createAudioPreview(onStart);
   });
-  afterEach(() => { preview.dispose(); vi.unstubAllGlobals(); });
+  afterEach(() => { preview.dispose(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  const rendered = (offset = 0.1) => tempo.render.mockImplementation(async (holder: { buffer: unknown }, _points: unknown, duration: number) => {
+    holder.buffer = null;
+    return { buffer: { duration, length: Math.round(duration * 44100), numberOfChannels: 1 }, offset };
+  });
+
+  it('changes level live on the playing voice without restarting, and ignores an idle preview', async () => {
+    preview.setLevel(0.5);
+    expect(Context.instances).toHaveLength(0);
+    await preview.playTrack({ ...track, gain: 1 });
+    const audio = Context.instances[0];
+    audio.currentTime = 3;
+    preview.setLevel(0.5);
+    expect(audio.gains[1].gain.setTargetAtTime).toHaveBeenCalledWith(0.5, 3, expect.any(Number));
+    preview.setLevel(9);
+    expect(audio.gains[1].gain.setTargetAtTime).toHaveBeenLastCalledWith(1.5, 3, expect.any(Number));
+    expect(audio.sources).toHaveLength(1);
+    expect(audio.sources[0].start).toHaveBeenCalledOnce();
+    expect(preview.getState()).toMatchObject({ playing: true, elapsed: 3 });
+  });
+
+  it('starts at the saved playback tempo like class playback, mapping the start position through the rate', async () => {
+    rendered();
+    await preview.playTrack({ ...track, targetBpm: 132 }, 5);
+    const audio = Context.instances[0];
+    expect(tempo.render).toHaveBeenCalledOnce();
+    expect(tempo.render.mock.calls[0][1]).toEqual([{ outputSeconds: 0, inputSeconds: 0, rate: 1.1 }]);
+    expect(tempo.render.mock.calls[0][2]).toBeCloseTo(20 / 1.1, 6);
+    expect(audio.sources[0].buffer).toMatchObject({ duration: expect.closeTo(20 / 1.1, 6) });
+    expect(audio.sources[0].start).toHaveBeenCalledWith(0, expect.closeTo(5 / 1.1 + 0.1, 6));
+    audio.currentTime = 1;
+    expect(preview.getState().elapsed).toBeCloseTo(5 + 1.1, 6);
+    tempo.render.mockClear();
+    await preview.playTrack({ ...track, id: 'far', targetBpm: 180 });
+    expect(tempo.render).not.toHaveBeenCalled();
+  });
+
+  it('debounces tempo changes, keeps playing meanwhile, and swaps at the same position with a short crossfade', async () => {
+    rendered();
+    await preview.playTrack(track);
+    const audio = Context.instances[0];
+    vi.useFakeTimers();
+    audio.currentTime = 5;
+    preview.setTargetBpm(132);
+    preview.setTargetBpm(126);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(tempo.render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tempo.render).toHaveBeenCalledOnce();
+    expect(tempo.render.mock.calls[0][1][0].rate).toBeCloseTo(1.05, 9);
+    expect(audio.sources).toHaveLength(2);
+    expect(audio.sources[0].stop).toHaveBeenLastCalledWith(expect.closeTo(5.02 + 0.04, 6));
+    expect(audio.sources[1].start).toHaveBeenCalledWith(expect.closeTo(5.02, 6), expect.closeTo(5.02 / 1.05 + 0.1, 6));
+    expect(0.04).toBeLessThanOrEqual(0.05);
+    expect(preview.getState()).toMatchObject({ playing: true });
+    expect(preview.getState().elapsed).toBeCloseTo(5.02, 6);
+    audio.currentTime = 6.02;
+    expect(preview.getState().elapsed).toBeCloseTo(5.02 + 1.05, 6);
+    preview.setTargetBpm(undefined);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(audio.sources).toHaveLength(3);
+    expect(audio.sources[2].start).toHaveBeenCalledWith(expect.closeTo(6.04, 6), expect.closeTo(5.02 + 1.02 * 1.05, 6));
+  });
+
+  it('cancels a pending and an in-flight render when the tempo is changed again', async () => {
+    const pending = deferred<{ buffer: object; offset: number }>();
+    tempo.render.mockImplementation(async (holder: { buffer: unknown }) => { holder.buffer = null; return pending.promise; });
+    await preview.playTrack(track);
+    const audio = Context.instances[0];
+    vi.useFakeTimers();
+    preview.setTargetBpm(132);
+    preview.setTargetBpm(120);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(tempo.render).not.toHaveBeenCalled();
+    preview.setTargetBpm(132);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(tempo.render).toHaveBeenCalledOnce();
+    preview.setTargetBpm(undefined);
+    pending.resolve({ buffer: { duration: 20 / 1.1, length: 800000, numberOfChannels: 1 }, offset: 0.1 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(audio.sources).toHaveLength(1);
+    expect(audio.sources[0].stop).toHaveBeenCalledTimes(1);
+    expect(preview.getState().playing).toBe(true);
+  });
+
+  it('plays an audition beep at the requested volume without disturbing a playing preview', async () => {
+    preview.playBeep(0.4);
+    const audio = Context.instances[0];
+    expect(audio.oscillators[0].frequency.value).toBe(880);
+    expect(audio.gains[0].gain.setValueAtTime).toHaveBeenCalledWith(expect.closeTo(0.4 * 0.65, 9), 0);
+    expect(audio.gains[1].gain.linearRampToValueAtTime.mock.calls).toEqual([[0.3, 0.005], [0, 0.08]]);
+    expect(audio.oscillators[0].start).toHaveBeenCalledWith(0);
+    expect(audio.oscillators[0].stop).toHaveBeenCalledWith(0.085);
+    await preview.playTrack(track);
+    const voice = audio.sources[0];
+    preview.playBeep(5);
+    expect(audio.gains.at(-2)!.gain.setValueAtTime).toHaveBeenCalledWith(0.65, 0);
+    expect(voice.stop).toHaveBeenCalledTimes(1);
+    expect(voice.disconnect).not.toHaveBeenCalled();
+    expect(audio.sources).toHaveLength(1);
+    expect(preview.getState().playing).toBe(true);
+  });
 
   it.each([undefined, 0, 0.5, 1, 1.25, 1.5])('keeps track gain %s separate from fades through seek and resume', async gain => {
     await preview.playTrack({ ...track, gain });

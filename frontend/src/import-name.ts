@@ -28,7 +28,7 @@ export function chooseImportName(kind: 'routine' | 'playlist', initial: string,
     input.setAttribute('aria-describedby', feedback.id);
     const target = element('select');
     const targetField = field(t('plexReplaceTarget'), target);
-    const actions = element('div', 'action-row import-name-actions');
+    const actions = element('div', 'dialog-actions import-name-actions');
     let finished = false;
     const finish = (result: ImportNameChoice | null) => {
       if (finished) return;

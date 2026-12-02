@@ -8,6 +8,7 @@ import { getFillerBuffer, LOFI_ASSET, releaseFillerCache } from './filler-audio'
 import { assertRuntimeDecoderAvailable, decodeRuntimeAudio, estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, registerRuntimePcm, reserveRuntimePcm, runtimePcmBytes } from './native-audio';
 import { classFillers, classPhases, fillerKey, snapshotClassAudio } from './session-runtime';
 import { renderTempoTrack, tempoInputAt, tempoOutputAt, trackTempoMap, type TempoPoint, type TempoSourceHolder } from './tempo-stretch';
+import { OUTPUT_BUS_GAIN, startCueBeep } from './cue-beep';
 
 export { transitionOverlap };
 
@@ -491,7 +492,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     musicBus = context.createGain();
     beepBus = context.createGain();
     outputBus = context.createGain();
-    outputBus.gain.value = 0.65;
+    outputBus.gain.value = OUTPUT_BUS_GAIN;
     musicBus.connect(outputBus);
     beepBus.connect(outputBus);
     outputBus.connect(context.destination);
@@ -766,6 +767,14 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     }
   }
 
+  // Track/filler gain, with the walk-in/walk-out phase multiplier on top for songs of those phases only.
+  function segmentLevel(segment: Segment): number {
+    if (segment.kind === 'filler') return (segment.filler ?? routine!.filler).gain ?? 1;
+    const phase = phaseOf(segment);
+    const phaseGain = phase === 'walk-in' ? routine?.sequence?.walkInGain : phase === 'walk-out' ? routine?.sequence?.walkOutGain : undefined;
+    return (sourceTracks[segment.trackIndex].gain ?? 1) * (phaseGain ?? 1);
+  }
+
   function scheduleVoice(segment: Segment, seconds: number): void {
     if (!context || !routine || !musicBus || voices.has(segment) || end(segment) <= seconds) return;
     let buffer = buffers.get(segment.trackIndex);
@@ -776,10 +785,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     const source = context.createBufferSource();
     const gain = context.createGain();
     const level = context.createGain();
-    level.gain.setValueAtTime(
-      (segment.kind === 'filler' ? (segment.filler ?? routine.filler).gain : sourceTracks[segment.trackIndex].gain) ?? 1,
-      context.currentTime,
-    );
+    level.gain.setValueAtTime(segmentLevel(segment), context.currentTime);
     source.buffer = buffer;
     source.loop = segment.kind === 'filler';
     source.connect(gain);
@@ -844,16 +850,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
           when - (anchor + at - checkpoint) > lookback) continue;
         scheduledAlarms.set(key, when);
         if (beepOffsetSet.has(offset)) {
-          const oscillator = context.createOscillator();
-          const gain = context.createGain();
-          oscillator.frequency.value = 880;
-          oscillator.connect(gain);
-          gain.connect(beepBus);
-          gain.gain.setValueAtTime(0, when);
-          gain.gain.linearRampToValueAtTime(0.3, when + 0.005);
-          gain.gain.linearRampToValueAtTime(0, when + 0.08);
-          oscillator.start(when);
-          oscillator.stop(when + 0.085);
+          const { oscillator, gain } = startCueBeep(context, beepBus, when);
           alarms.set(oscillator, { gain, when });
           oscillator.onended = () => {
             alarms.delete(oscillator);

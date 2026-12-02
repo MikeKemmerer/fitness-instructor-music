@@ -1,4 +1,4 @@
-import { createElement, type IconNode } from 'lucide';
+import { createElement, Minus, Plus, type IconNode } from 'lucide';
 import type { Cue, Track } from '../../shared/routine';
 import type { PlayerState } from '../../shared/player-contract';
 import { formatNumber, formatTime, t } from './i18n';
@@ -272,6 +272,16 @@ export function actionMenu(label: string, icon: IconNode, showLabel = false) {
   return { element: menu, trigger, commands, close: closeMenu, dispose: () => document.removeEventListener('pointerdown', outside) };
 }
 
+/**
+ * The one button row every dialog uses: wraps instead of overlapping, stacks on narrow screens, and
+ * pushes the button marked `danger` away from the primary action.
+ */
+export function dialogActions(...buttons: HTMLElement[]): HTMLDivElement {
+  const row = element('div', 'dialog-actions');
+  row.append(...buttons);
+  return row;
+}
+
 export function field(label: string, control: HTMLElement): HTMLLabelElement {
   const wrapper = element('label', 'field');
   wrapper.append(element('span', 'field-label', label), control);
@@ -301,12 +311,13 @@ export function numberInput(value: number, minimum: number, maximum: number, cha
 }
 
 export function makeRange(label: string, minimum: number, maximum: number, value: number,
-  change: (value: number) => void, unit: 'pixels' | 'percent' = 'percent'): HTMLLabelElement {
+  change: (value: number) => void, unit: 'pixels' | 'percent' = 'percent', step = 1,
+  committed?: (value: number) => void): HTMLLabelElement {
   const input = element('input');
   input.type = 'range';
   input.min = String(minimum);
   input.max = String(maximum);
-  input.step = '1';
+  input.step = String(step);
   input.value = String(value);
   const output = element('output', 'range-value', t(unit, { count: formatNumber(value) }));
   const labelElement = field(label, input);
@@ -318,23 +329,181 @@ export function makeRange(label: string, minimum: number, maximum: number, value
     input.setAttribute('aria-valuetext', output.value);
     change(input.valueAsNumber);
   });
+  if (committed) input.addEventListener('change', () => committed(input.valueAsNumber));
   return labelElement;
 }
 
-// Equal-loudness (dB-taper) knob position: raw linear gain steps sound compressed at the
-// top of the range and exaggerated at the bottom, so the slider's own position is mapped
-// through a log/exponential curve while the stored gain and displayed percent stay linear.
-const GAIN_SLIDER_MIN = 0.001;
-const GAIN_SLIDER_MAX = 1.25;
-
-export function gainToPosition(gain: number): number {
-  if (gain <= 0) return 0;
-  const clamped = Math.min(GAIN_SLIDER_MAX, Math.max(GAIN_SLIDER_MIN, gain));
-  return Math.round(125 * Math.log(clamped / GAIN_SLIDER_MIN) / Math.log(GAIN_SLIDER_MAX / GAIN_SLIDER_MIN));
+export interface NumberStepperOptions {
+  label: string;
+  value: number | undefined;
+  min: number;
+  max: number;
+  step?: number;
+  /** Digits kept after the decimal point (default 0). */
+  decimals?: number;
+  /** Suffix shown after the number, such as "s". */
+  unit?: string;
+  /** Text shown instead of the number when the value is 0 or empty, such as "off". */
+  offLabel?: string;
+  editable?: () => boolean;
+  /** Hide the -/+ buttons (plain compact field). */
+  buttons?: boolean;
+  /**
+   * Called when the text is emptied (no "off" label to fall back to). The returned value, if any,
+   * is shown when the field settles (blur/Enter); otherwise the field stays blank.
+   */
+  onClear?: () => number | undefined;
+  /** Called after a value settles (blur/Enter/-/+), for work that should not run on every keystroke. */
+  committed?: () => void;
+  change: (value: number) => void;
 }
 
-export function positionToGain(position: number): number {
-  return position <= 0 ? 0 : GAIN_SLIDER_MIN * (GAIN_SLIDER_MAX / GAIN_SLIDER_MIN) ** (position / 125);
+let stepperIds = 0;
+
+/**
+ * Compact label + [-] [value unit] [+] control (WAI-ARIA spinbutton on a text input so the
+ * unit and "off" can live in the field). Values commit while typing when they are in range,
+ * out-of-range text is clamped on blur/Enter, and the buttons clamp rather than disable so
+ * keyboard focus is never lost at a limit.
+ */
+export function numberStepper(options: NumberStepperOptions) {
+  const { min, max, offLabel, unit } = options;
+  const step = options.step ?? 1;
+  const decimals = options.decimals ?? 0;
+  const id = `stepper-${++stepperIds}`;
+  const root = element('div', 'field number-stepper');
+  const label = element('label', 'field-label', options.label);
+  label.htmlFor = id;
+  const row = element('div', 'stepper');
+  const box = element('div', 'stepper-box');
+  const input = element('input', 'stepper-input');
+  input.id = id; input.type = 'text'; input.inputMode = decimals > 0 ? 'decimal' : 'numeric';
+  input.autocomplete = 'off'; input.setAttribute('role', 'spinbutton');
+  input.setAttribute('aria-valuemin', String(min)); input.setAttribute('aria-valuemax', String(max));
+  const unitText = element('span', 'stepper-unit', unit ?? '');
+  unitText.setAttribute('aria-hidden', 'true');
+  let current = options.value;
+  let pending = false;
+  const clamp = (value: number) => Math.min(max, Math.max(min, Number(value.toFixed(decimals))));
+  const display = (value: number | undefined) => value === undefined ? ''
+    : value <= 0 && offLabel !== undefined && min <= 0 ? offLabel : String(Number(value.toFixed(decimals)));
+  const isOff = () => current !== undefined && current <= 0 && offLabel !== undefined && min <= 0;
+  const render = (rewrite: boolean) => {
+    if (rewrite) input.value = display(current);
+    if (current === undefined) input.removeAttribute('aria-valuenow'); else input.setAttribute('aria-valuenow', String(current));
+    input.setAttribute('aria-valuetext', isOff() ? offLabel! : current === undefined ? '' : unit ? `${display(current)} ${unit}` : display(current));
+    unitText.hidden = !unit || isOff() || current === undefined;
+    const locked = options.editable ? !options.editable() : false;
+    input.disabled = locked; decrease.disabled = locked; increase.disabled = locked;
+    box.classList.toggle('is-off', isOff());
+  };
+  const commit = (value: number) => { pending = false; current = clamp(value); render(true); options.change(current); options.committed?.(); };
+  const nudge = (direction: 1 | -1) => {
+    if (options.editable && !options.editable()) return;
+    commit((current ?? min) + direction * step);
+  };
+  const decrease = iconButton(t('decreaseValue', { label: options.label }), Minus, () => nudge(-1));
+  const increase = iconButton(t('increaseValue', { label: options.label }), Plus, () => nudge(1));
+  decrease.classList.add('stepper-button'); increase.classList.add('stepper-button');
+  const parse = (): number | undefined => {
+    const text = input.value.trim().toLowerCase().replace(',', '.');
+    if (offLabel !== undefined && (text === '' || text === offLabel.toLowerCase())) return min <= 0 ? 0 : undefined;
+    const parsed = Number(text.replace(/[^0-9.+-]/g, ''));
+    return text !== '' && Number.isFinite(parsed) ? parsed : undefined;
+  };
+  input.addEventListener('input', () => {
+    if (options.editable && !options.editable()) { render(true); return; }
+    const parsed = parse();
+    if (parsed === undefined) {
+      if (options.onClear && input.value.trim() === '') { input.removeAttribute('aria-invalid'); current = undefined; render(false); options.onClear(); pending = true; }
+      else input.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    if (offLabel !== undefined && min <= 0 && parsed <= 0) { input.removeAttribute('aria-invalid'); current = 0; render(false); options.change(0); pending = true; return; }
+    if (parsed < min || parsed > max) {
+      if (parsed > max) { commit(max); return; }
+      input.setAttribute('aria-invalid', 'true'); return;
+    }
+    input.removeAttribute('aria-invalid'); current = clamp(parsed); render(false); options.change(current); pending = true;
+  });
+  const settle = () => {
+    input.removeAttribute('aria-invalid');
+    const parsed = parse();
+    if (parsed === undefined) {
+      if (options.onClear && input.value.trim() === '') {
+        const fallback = options.onClear();
+        current = fallback; render(true); pending = false; options.committed?.(); return;
+      }
+      render(true); return;
+    }
+    commit(parsed);
+  };
+  input.addEventListener('change', settle);
+  input.addEventListener('blur', () => {
+    if (input.value !== display(current)) settle();
+    else if (pending) { pending = false; options.committed?.(); }
+  });
+  input.addEventListener('focus', () => { if (typeof input.select === 'function') input.select(); });
+  input.addEventListener('keydown', event => {
+    if (event.key === 'ArrowUp') { event.preventDefault(); nudge(1); }
+    else if (event.key === 'ArrowDown') { event.preventDefault(); nudge(-1); }
+    else if (event.key === 'Enter') settle();
+  });
+  box.append(input, unitText);
+  if (options.buttons === false) row.append(box); else row.append(decrease, box, increase);
+  row.classList.toggle('no-buttons', options.buttons === false);
+  root.append(label, row);
+  render(true);
+  return {
+    element: root, input, decrease, increase,
+    /** Reflect an externally changed value; text under the cursor is left alone unless it differs. */
+    sync(value: number | undefined) {
+      current = value;
+      render(!(typeof document !== 'undefined' && document.activeElement === input) || parse() !== value);
+    },
+  };
+}
+
+/** iPhone-style toggle: a native checkbox with role="switch" over a CSS track and thumb. */
+export function switchControl(labelText: string, checked: boolean, change: (checked: boolean) => void, editable: () => boolean = () => true) {
+  const root = element('label', 'switch-control');
+  const input = element('input', 'switch-input');
+  input.type = 'checkbox'; input.setAttribute('role', 'switch');
+  const track = element('span', 'switch-track'); track.setAttribute('aria-hidden', 'true');
+  track.append(element('span', 'switch-thumb'));
+  root.append(input, track, element('span', 'switch-text', labelText));
+  input.checked = checked;
+  input.setAttribute('aria-checked', String(checked));
+  input.addEventListener('change', () => {
+    if (!editable()) { input.checked = !input.checked; return; }
+    input.setAttribute('aria-checked', String(input.checked));
+    change(input.checked);
+  });
+  return {
+    element: root, input,
+    sync(value: boolean) {
+      input.checked = value; input.setAttribute('aria-checked', String(value)); input.disabled = !editable();
+    },
+  };
+}
+
+/**
+ * One disclosure style for every per-song section: <details class="track-section"> with a
+ * chevron summary row, optional status text, closed by default.
+ */
+export function sectionDisclosure(label: string, className = '', status = '') {
+  const details = element('details', `track-section ${className}`.trim());
+  const summary = element('summary', 'track-section-summary');
+  const title = element('span', 'track-section-label', label);
+  const statusText = element('span', 'track-section-status', status);
+  statusText.hidden = !status;
+  summary.append(title, statusText);
+  const body = element('div', 'track-section-body');
+  details.append(summary, body);
+  return {
+    element: details, summary, body, status: statusText,
+    setStatus(text: string) { statusText.textContent = text; statusText.hidden = !text; },
+  };
 }
 
 export function gainSlider(label: string, read: () => number, write: (gain: number) => void, editable: () => boolean = () => true) {
@@ -348,7 +517,8 @@ export function gainSlider(label: string, read: () => number, write: (gain: numb
   const sync = () => {
     const gain = read();
     const percent = Math.round(gain * 100);
-    input.value = String(gainToPosition(gain));
+    // Linear: slider position == percent, so the knob, the readout and the stored gain agree.
+    input.value = String(Math.min(125, Math.max(0, percent)));
     output.textContent = `${percent}%`; input.setAttribute('aria-valuetext', output.textContent);
     input.disabled = !editable(); warning.hidden = percent <= 125;
     warning.textContent = percent > 125 ? t('legacyGain', { percent }) : '';
@@ -356,7 +526,7 @@ export function gainSlider(label: string, read: () => number, write: (gain: numb
   input.addEventListener('input', () => {
     if (!editable()) { sync(); return; }
     const position = input.valueAsNumber;
-    if (Number.isFinite(position) && position >= 0 && position <= 125) write(Math.min(GAIN_SLIDER_MAX, positionToGain(position)));
+    if (Number.isFinite(position) && position >= 0 && position <= 125) write(position / 100);
     sync();
   });
   sync(); return { element: root, sync };

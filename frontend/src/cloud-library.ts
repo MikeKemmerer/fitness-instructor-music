@@ -1,4 +1,7 @@
 import type { CloudAsset, CloudRoutine, CloudRoutineSummary, FillerAnalysis, LibraryMetadata, ManagedAudioItem, ManagedAudioPage, LibraryUsagePage, LibraryDeleteResult } from '../../shared/cloud-contract';
+import { LIBRARY_ANALYSIS_KEYS, validateLibraryAnalysis } from '../../shared/cloud-contract';
+
+type LibraryAnalysisKey = typeof LIBRARY_ANALYSIS_KEYS[number];
 import { allRoutineFillers, allRoutineTracks, validFillerRecording, validateRoutine, type Filler, type FillerRecording, type Routine, type Track } from '../../shared/routine';
 import { cloudClient, CLOUD_CHUNK_BYTES, CloudRequestError, CloudTrackError, type CloudClient } from './cloud-client';
 import { cacheCloudRoutine, cacheCloudTrack, cacheFillerRecording, getFillerRecordingBlob, getTrackBlob, getTrackFilename } from './offline';
@@ -868,7 +871,9 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
       || typeof value.title !== 'string' || value.title.length > 300 || typeof value.artist !== 'string' || value.artist.length > 300
       || (value.bpm !== undefined && (!Number.isFinite(value.bpm) || value.bpm < 40 || value.bpm > 220))
       || (value.filename !== undefined && !isLibraryIntakeFilename(value.filename))
-      || (value.duration !== undefined && (!Number.isFinite(value.duration) || value.duration <= 0 || value.duration > 1200))) throw new Error('cloud_invalid_response');
+      || (value.duration !== undefined && (!Number.isFinite(value.duration) || value.duration <= 0 || value.duration > 1200))
+      // Saved analysis is optional (older records have none) but must be valid when present.
+      || validateLibraryAnalysis(value, value.duration).length) throw new Error('cloud_invalid_response');
     return structuredClone(value);
   };
   const pageCursor = (cursor?: string) => {
@@ -899,10 +904,12 @@ export function createCloudLibrary(dependencies: CloudLibraryDependencies = {}) 
     assert(); return metadataValue(result.metadata);
   };
   const putLibraryMetadata = async (kind: ManagedAudioItem['kind'], id: string, revision: number,
-    value: Pick<LibraryMetadata, 'title' | 'artist' | 'bpm'>, transfer: CloudTransfer = {}): Promise<LibraryMetadata> => {
+    value: Pick<LibraryMetadata, 'title' | 'artist' | LibraryAnalysisKey>, transfer: CloudTransfer = {}): Promise<LibraryMetadata> => {
     const assert = operation(transfer, true);
     metadataValue({ ...value, revision });
-    const body = { title: value.title, artist: value.artist, ...(value.bpm === undefined ? {} : { bpm: value.bpm }) };
+    // The server replaces every analysis field, so callers resend what they want to keep; filename/duration are never sent.
+    const body = { title: value.title, artist: value.artist,
+      ...Object.fromEntries(LIBRARY_ANALYSIS_KEYS.filter(key => value[key] !== undefined).map(key => [key, value[key]])) };
     const result = await client.request<{ metadata: LibraryMetadata }>(`${libraryPath(kind, id)}/metadata`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': `"${revision}"` }, body: JSON.stringify(body), signal: transfer.signal,
     });

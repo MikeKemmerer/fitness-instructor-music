@@ -29,6 +29,7 @@ function sourceFilename(name: string): string | undefined {
 
 interface RehearsalDatabase extends DBSchema {
   playlistWorkingCopies: { key: string; value: PlaylistWorkingCopy };
+  playlistCatalog: { key: string; value: PlaylistCatalogEntry };
   routineWorkingCopies: { key: string; value: RoutineWorkingCopy };
   cloudRoutineEnvelopes: { key: string; value: CloudRoutine };
   draftRecovery: { key: string; value: DraftRecovery };
@@ -104,7 +105,7 @@ function captureMutationSession(): MutationSession | undefined {
 
 async function database(session = captureMutationSession()) {
   session?.assert();
-  const connection = await openDB<RehearsalDatabase>('fitness-rehearsal', 8, {
+  const connection = await openDB<RehearsalDatabase>('fitness-rehearsal', 9, {
     upgrade(connection, oldVersion, _newVersion, transaction) {
       try { session?.assert(); }
       catch { transaction.abort(); return; }
@@ -117,6 +118,8 @@ async function database(session = captureMutationSession()) {
       if (oldVersion < 4) connection.createObjectStore('fillerRecordings');
       if (oldVersion < 6) connection.createObjectStore('draftRecovery');
       if (oldVersion < 8) connection.createObjectStore('playlistWorkingCopies');
+      // Derived index only; existing stores are untouched and it is rebuilt lazily by listPlaylistCatalog.
+      if (oldVersion < 9) connection.createObjectStore('playlistCatalog');
       if (oldVersion < 7) {
         connection.createObjectStore('routineWorkingCopies');
         connection.createObjectStore('cloudRoutineEnvelopes');
@@ -145,7 +148,7 @@ async function database(session = captureMutationSession()) {
   return connection;
 }
 
-type StoreName = 'playlistWorkingCopies' | 'routineWorkingCopies' | 'cloudRoutineEnvelopes' | 'draftRecovery' | 'tracks' | 'routines' | 'cloudRoutines' | 'fillerRecordings' | 'meta' | 'routineHistory' |
+type StoreName = 'playlistCatalog' | 'playlistWorkingCopies' | 'routineWorkingCopies' | 'cloudRoutineEnvelopes' | 'draftRecovery' | 'tracks' | 'routines' | 'cloudRoutines' | 'fillerRecordings' | 'meta' | 'routineHistory' |
   'cloudRoutineHistory' | 'musicPlaylists' | 'musicPlaylistHistory' | 'cloudMusicPlaylists' |
   'classSetups' | 'classSetupHistory' | 'cloudClassSetups';
 
@@ -595,7 +598,7 @@ function checkedWorkingEnvelope(value: CloudRoutine): CloudRoutine {
   fields(snapshot.routine, ['schemaVersion', 'id', 'name', 'revision', 'locked', 'published', 'tracks', 'filler',
     'crossfade', 'crossfadeMode', 'skipFade', 'beepEvery', 'beepRemaining', 'beepOnceRemaining', 'beepVolume', 'sequence', 'savedAt']);
   if (snapshot.routine.sequence) {
-    fields(snapshot.routine.sequence, ['crossfade', 'walkIn', 'before', 'after', 'walkOut']);
+    fields(snapshot.routine.sequence, ['crossfade', 'walkIn', 'before', 'after', 'walkOut', 'walkInGain', 'walkOutGain']);
     for (const playlist of [snapshot.routine.sequence.walkIn, snapshot.routine.sequence.walkOut]) {
       if (!playlist) continue;
       fields(playlist, ['name', 'tracks', 'source']);
@@ -1179,7 +1182,7 @@ async function saveClassEntity<Value extends VersionedClassEntity>(kind: 'playli
   expectedRevision: number | null, action: ClassAction): Promise<Value> {
   const session = captureMutationSession();
   const snapshot = (kind === 'playlist' ? checkedMusicPlaylist(value as MusicPlaylist) : checkedClassSetup(value as ClassSetup)) as Value;
-  return mutate(session, [...classStores, 'playlistWorkingCopies', 'tracks'], async transaction => {
+  return mutate(session, [...classStores, 'playlistWorkingCopies', 'tracks', 'playlistCatalog'], async transaction => {
     const records = transaction.objectStore(kind === 'playlist' ? 'musicPlaylists' : 'classSetups');
     const history = transaction.objectStore(kind === 'playlist' ? 'musicPlaylistHistory' : 'classSetupHistory');
     const previous = await records.get(snapshot.id);
@@ -1234,6 +1237,7 @@ async function saveClassEntity<Value extends VersionedClassEntity>(kind: 'playli
     await history.put(snapshot, revisionKey(snapshot.id, snapshot.revision, snapshot.published));
     if (action === 'publish') await history.put({ ...snapshot, published: false }, revisionKey(snapshot.id, snapshot.revision, false));
     await records.put({ ...snapshot, published: false }, snapshot.id);
+    if (kind === 'playlist') await refreshPlaylistCatalog(transaction, snapshot.id);
     return snapshot;
   });
 }
@@ -1385,7 +1389,117 @@ function checkedCloudPlaylist(value: CloudMusicPlaylist): CloudMusicPlaylist {
   } catch { throw new Error('invalid_cloud_playlist'); }
 }
 
-const playlistWorkingStores = ['playlistWorkingCopies', 'musicPlaylists', 'musicPlaylistHistory', 'cloudMusicPlaylists', 'meta'] as const;
+const playlistWorkingStores = ['playlistWorkingCopies', 'musicPlaylists', 'musicPlaylistHistory', 'cloudMusicPlaylists', 'meta', 'playlistCatalog'] as const;
+
+export interface PlaylistCatalogEntry {
+  id: string;
+  name: string;
+  revision: number;
+  source: 'local' | 'cloud-draft' | 'cloud-published';
+  trackCount: number;
+  updatedAt: number;
+}
+
+const catalogSources = ['local', 'cloud-draft', 'cloud-published'] as const;
+const catalogBuiltKey = 'playlistCatalogBuilt';
+const catalogKey = (source: PlaylistCatalogEntry['source'], id: string) => `${source}:${id}`;
+
+function validCatalogEntry(value: unknown): value is PlaylistCatalogEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  return Object.keys(entry).length === 6 && typeof entry.id === 'string' && entry.id !== '' && typeof entry.name === 'string' &&
+    Number.isSafeInteger(entry.revision) && catalogSources.includes(entry.source as PlaylistCatalogEntry['source']) &&
+    Number.isSafeInteger(entry.trackCount) && (entry.trackCount as number) >= 0 &&
+    typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt);
+}
+
+function catalogCandidate(value: MusicPlaylist | undefined, source: PlaylistCatalogEntry['source'], updatedAt: number): PlaylistCatalogEntry | null {
+  if (!value || typeof value.id !== 'string' || typeof value.name !== 'string' || !Array.isArray(value.tracks) ||
+    !Number.isSafeInteger(value.revision)) return null;
+  return { id: value.id, name: value.name, revision: value.revision, source, trackCount: value.tracks.length, updatedAt };
+}
+
+/**
+ * Recomputes the catalog rows of one playlist id from the authoritative stores inside the caller's transaction,
+ * so the catalog commits or aborts together with the write that changed the playlist. Mirrors the Routines page
+ * rules: a household working copy replaces the local row; a deleted id has no rows.
+ */
+async function refreshPlaylistCatalog<Stores extends StoreName[]>(
+  transaction: IDBPTransaction<RehearsalDatabase, Stores, 'readwrite'>, id: string,
+): Promise<void> {
+  const catalog = transaction.objectStore('playlistCatalog');
+  const rows = new Map<PlaylistCatalogEntry['source'], PlaylistCatalogEntry | null>(catalogSources.map(source => [source, null]));
+  if (!await transaction.objectStore('meta').get(deletedKey('playlist', id))) {
+    const now = Date.now();
+    const working = await transaction.objectStore('playlistWorkingCopies').get(id);
+    const household = !!working && (working.pendingCloud || working.cloudBaseRevision !== null);
+    if (working) {
+      rows.set(household ? 'cloud-draft' : 'local', catalogCandidate(working.envelope?.playlist, household ? 'cloud-draft' : 'local',
+        Number.isFinite(working.savedAt) ? working.savedAt : now));
+    }
+    if (!household && !rows.get('local')) {
+      rows.set('local', catalogCandidate(await transaction.objectStore('musicPlaylists').get(id), 'local', now));
+    }
+    const heads = new Map<boolean, MusicPlaylist>();
+    for (const envelope of await transaction.objectStore('cloudMusicPlaylists').getAll()) {
+      const playlist = envelope?.playlist;
+      if (playlist?.id !== id || !Number.isSafeInteger(playlist.revision)) continue;
+      if (playlist.revision > (heads.get(playlist.published === true)?.revision ?? 0)) heads.set(playlist.published === true, playlist);
+    }
+    if (!household) rows.set('cloud-draft', catalogCandidate(heads.get(false), 'cloud-draft', now));
+    rows.set('cloud-published', catalogCandidate(heads.get(true), 'cloud-published', now));
+  }
+  for (const source of catalogSources) {
+    const row = rows.get(source);
+    if (row) {
+      const previous = await catalog.get(catalogKey(source, id));
+      // Keep the timestamp of an unchanged row so listing order is stable.
+      const unchanged = validCatalogEntry(previous) && previous.name === row.name && previous.revision === row.revision &&
+        previous.trackCount === row.trackCount;
+      await catalog.put(unchanged ? previous : row, catalogKey(source, id));
+    } else await catalog.delete(catalogKey(source, id));
+  }
+}
+
+async function rebuildPlaylistCatalog<Stores extends StoreName[]>(
+  transaction: IDBPTransaction<RehearsalDatabase, Stores, 'readwrite'>,
+): Promise<void> {
+  const ids = new Set<string>();
+  for (const playlist of await transaction.objectStore('musicPlaylists').getAll()) if (typeof playlist?.id === 'string') ids.add(playlist.id);
+  for (const copy of await transaction.objectStore('playlistWorkingCopies').getAll()) {
+    if (typeof copy?.envelope?.playlist?.id === 'string') ids.add(copy.envelope.playlist.id);
+  }
+  for (const envelope of await transaction.objectStore('cloudMusicPlaylists').getAll()) {
+    if (typeof envelope?.playlist?.id === 'string') ids.add(envelope.playlist.id);
+  }
+  const catalog = transaction.objectStore('playlistCatalog');
+  for (const entry of await catalog.getAll()) if (validCatalogEntry(entry)) ids.add(entry.id);
+  for (const id of ids) await refreshPlaylistCatalog(transaction, id);
+  await transaction.objectStore('meta').put('1', catalogBuiltKey);
+}
+
+/** Instant, offline-capable list of every known playlist name (local, household draft, published); no media is read. */
+export async function listPlaylistCatalog(): Promise<PlaylistCatalogEntry[]> {
+  const session = captureMutationSession();
+  let built = false;
+  {
+    const connection = await database(session);
+    try {
+      built = await connection.transaction(['meta']).objectStore('meta').get(catalogBuiltKey) !== undefined;
+    } finally { connection.close(); }
+  }
+  // Databases upgraded from version 8 or earlier are indexed once, in one transaction, on first use.
+  if (!built) await mutate(session, [...playlistWorkingStores], transaction => rebuildPlaylistCatalog(transaction));
+  const connection = await database(session);
+  try {
+    const transaction = connection.transaction(['playlistCatalog']);
+    const entries = (await transaction.objectStore('playlistCatalog').getAll()).filter(validCatalogEntry);
+    await transaction.done;
+    session?.assert();
+    return entries.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id) ||
+      left.source.localeCompare(right.source));
+  } finally { connection.close(); }
+}
 type PlaylistWorkingTransaction = IDBPTransaction<RehearsalDatabase, Array<typeof playlistWorkingStores[number]>, 'readwrite'>;
 type PlaylistEnvelopeStore = IDBPTransaction<RehearsalDatabase, ['cloudMusicPlaylists'], 'readwrite'>['store'];
 
@@ -1438,6 +1552,7 @@ async function putPlaylistWorkingCopy<Stores extends StoreName[]>(
   if (size(record) > 256 * 1024 || records.length >= 64 ||
     records.reduce((total, item) => total + size(item), size(record)) > 4 * 1024 * 1024) throw new Error('playlist_working_copy_limit');
   await store.put(record, record.envelope.playlist.id);
+  await refreshPlaylistCatalog(transaction, record.envelope.playlist.id);
 }
 
 async function playlistDraftHead(store: PlaylistEnvelopeStore, id: string): Promise<CloudMusicPlaylist | undefined> {
@@ -1613,6 +1728,7 @@ export async function reconcilePlaylistWorkingCopy(envelope: CloudMusicPlaylist)
     const head = await playlistDraftHead(mirrors, id);
     if (head && head.playlist.revision > snapshot.playlist.revision) throw new Error('playlist_conflict');
     await cachePlaylistEnvelope(mirrors, snapshot);
+    await refreshPlaylistCatalog(transaction, id);
     if (canonicalJson(snapshot) === canonicalJson(current.envelope)) return current;
     const refreshed = { ...current, envelope: snapshot, cloudBaseRevision: snapshot.playlist.revision };
     await putPlaylistWorkingCopy(transaction, refreshed);
@@ -1649,6 +1765,7 @@ async function deletePlaylistRecords(id: string, expectedLocalVersion?: number, 
     if (!Number.isSafeInteger(revision)) throw new Error('playlist_conflict');
     await store.delete(id);
     await meta.put(String(revision), deletedKey('playlist', id));
+    await refreshPlaylistCatalog(transaction, id);
     const raw = await meta.get('activePlaylistSelection');
     if (raw && checkedPlaylistSelection(JSON.parse(raw)).id === id) await meta.delete('activePlaylistSelection');
   });
@@ -1667,8 +1784,9 @@ export function deletePlaylistAndWorkingCopy(
 export async function cacheMusicPlaylist(value: CloudMusicPlaylist): Promise<void> {
   const session = captureMutationSession();
   const snapshot = checkedCloudPlaylist(value);
-  await mutate(session, ['cloudMusicPlaylists'], async transaction => {
+  await mutate(session, ['cloudMusicPlaylists', 'playlistCatalog', 'playlistWorkingCopies', 'musicPlaylists', 'meta'], async transaction => {
     await cachePlaylistEnvelope(transaction.objectStore('cloudMusicPlaylists'), snapshot);
+    await refreshPlaylistCatalog(transaction, snapshot.playlist.id);
   });
 }
 
