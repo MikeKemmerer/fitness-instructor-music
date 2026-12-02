@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { CloudApi } from '../api/src/cloud/http';
 import { derivePassword } from '../api/src/cloud/auth';
 import { BlobConflict, type BlobStore, type StoredBlob } from '../api/src/cloud/store';
+import { CLOUD_SESSION_DURATION_MS } from '../shared/cloud-contract';
 import type { FillerRecording } from '../shared/routine';
 import type { PlaylistWorkingCopy, RoutineWorkingCopy } from '../frontend/src/offline';
 import { gainToPosition } from '../frontend/src/ui';
@@ -139,7 +140,7 @@ async function withHosted(run: (fixture: Fixture) => Promise<void>, blockWorkers
     context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
     context.setDefaultTimeout(15_000);
     const page = await context.newPage();
-    await run({ browser, context, page, origin, calls, expire: () => { offset += 13 * 3_600_000; } });
+    await run({ browser, context, page, origin, calls, expire: () => { offset += CLOUD_SESSION_DURATION_MS + 3_600_000; } });
     expect(errors).toEqual([]);
   } finally {
     try { await browser?.close(); }
