@@ -798,6 +798,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       buffer = fillerBuffers.get(fillerKey(segment.filler ?? routine.filler));
     }
     if (!buffer || segment.kind === 'song' && !fits(buffer, segment)) return;
+    // Sample before a source acquires the PCM, avoiding channel-data reads from a live voice.
+    waveformFor(segment);
     const source = context.createBufferSource();
     const gain = context.createGain();
     const level = context.createGain();

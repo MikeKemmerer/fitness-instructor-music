@@ -2123,7 +2123,8 @@ async function bootCloudApp(options: { role?: CloudSession['user']['role']; loca
   if (options.cached) rememberCloudSelection(store, account.user, { id: data.envelope.routine.id, revision: 1, published: data.envelope.routine.published });
   const root = new AppNode('div');
   const owner = Object.assign(new EventTarget(), { documentElement: new AppNode('html'), body: root,
-    createElement: (tag: string) => new AppNode(tag), querySelector: () => root });
+    createElement: (tag: string) => new AppNode(tag),
+    createElementNS: (_namespace: string, tag: string) => new AppNode(tag), querySelector: () => root });
   const navigate = vi.fn();
   const platform = Object.assign(new EventTarget(), { localStorage: store, location: { assign: navigate } });
   vi.stubGlobal('document', owner);

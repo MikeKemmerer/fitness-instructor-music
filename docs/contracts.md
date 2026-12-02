@@ -6,8 +6,8 @@
   played/unplayed colors, a playhead and the existing cue markers. Practice keeps
   its existing seeking surface; Class Mode remains non-seekable.
 - The player samples at most 128 bins x 512 frames x two channels from the
-  already-decoded playback buffer, without copying PCM or decoding additional
-  audio. Tempo-render latency offsets and the actual segment duration (including
+  already-decoded playback buffer before a source acquires it, without copying
+  PCM or decoding additional audio. Tempo-render latency offsets and the actual segment duration (including
   Sweet trimming) determine the sampled range. Channels contribute energy
   separately, so opposite-phase stereo does not cancel.
 - Waveforms are cached by buffer and segment duration in a WeakMap, never

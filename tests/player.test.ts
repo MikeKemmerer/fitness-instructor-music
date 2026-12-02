@@ -544,8 +544,12 @@ describe('local Web Audio player', () => {
         storage.decoded.push(duration);
         const samples = new Float32Array(duration * 44100).fill(1);
         samples.fill(duration === 12 ? 0.25 : 0.5, 0, samples.length / 2);
-        return { duration, length: samples.length, sampleRate: 44100, numberOfChannels: 1,
-          getChannelData: () => samples };
+        const buffer = { duration, length: samples.length, sampleRate: 44100, numberOfChannels: 1,
+          getChannelData(): Float32Array<ArrayBuffer> {
+            if (MockContext.latest?.sources.some(source => Object.is(source.buffer, buffer))) throw new Error('waveform_read_after_acquisition');
+            return samples;
+          } };
+        return buffer;
       }
     });
     const value = routine();
