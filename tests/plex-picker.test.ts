@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlexClient, PlexLink, PlexServer, PlexTrack } from '../frontend/src/plex-client';
 import type { PlexSession } from '../frontend/src/plex-session';
 
-const store = vi.hoisted(() => ({ sessions: new Map<string, PlexSession>() }));
+const store = vi.hoisted(() => ({ sessions: new Map<string, PlexSession>(), load: vi.fn() }));
 vi.mock('../frontend/src/plex-session', () => ({
-  loadPlexSession: async (owner: string) => store.sessions.get(owner) ?? null,
+  loadPlexSession: store.load,
   savePlexSession: async (session: PlexSession) => { store.sessions.set(session.owner, structuredClone(session)); },
   clearPlexSession: async (owner: string) => { store.sessions.delete(owner); },
 }));
@@ -21,7 +21,7 @@ class Node extends EventTarget {
   replaceChildren(...nodes: Node[]) { for (const child of this.children) child.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); this.parent = null; }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
-  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  getAttribute(name: string) { return name === 'title' ? this.title : this.attributes.get(name) ?? null; }
   removeAttribute(name: string) { this.attributes.delete(name); }
   querySelectorAll(selector: string): Node[] {
     return this.children.flatMap(child => [
@@ -79,6 +79,7 @@ function fakeClient() {
 let body: Node;
 beforeEach(() => {
   store.sessions.clear();
+  store.load.mockReset().mockImplementation(async (owner: string) => structuredClone(store.sessions.get(owner) ?? null));
   body = new Node('body');
   vi.stubGlobal('document', { body, createElement: (tag: string) => new Node(tag) });
   vi.stubGlobal('confirm', () => true);
@@ -100,6 +101,12 @@ describe('plex picker', () => {
   it('signs in, asks for a protected user PIN, and remembers the chosen user per app user', async () => {
     const client = fakeClient();
     const { instance, popup } = picker(client);
+    const peers = Array.from({ length: 3 }, () => {
+      const peerClient = fakeClient();
+      return { ...picker(peerClient), client: peerClient };
+    });
+    for (const value of [instance, ...peers.map(peer => peer.instance)]) value.sync();
+    await vi.waitFor(() => expect(store.load).toHaveBeenCalledTimes(4));
     instance.element.click();
     await vi.waitFor(() => expect(button(t('plexSignIn'))).toBeDefined());
     button(t('plexSignIn'))!.click();
@@ -116,7 +123,83 @@ describe('plex picker', () => {
     expect(store.sessions.get('user-1')).toMatchObject({ accountToken: 'account-token', userToken: 'token-u1', serverId: 'srv1',
       serverName: 'kfam00', user: { uuid: 'u1', title: 'Mom' } });
     expect(instance.settings.querySelector('p')!.textContent).toBe(t('plexConnectedAs', { user: 'Mom', server: 'kfam00' }));
+    instance.leave();
+    try {
+      for (const peer of peers) {
+        peer.instance.openPlaylists();
+        await vi.waitFor(() => expect(body.querySelectorAll('.plex-nav')).toHaveLength(1));
+        expect(peer.client.servers).toHaveBeenCalledWith('token-u1');
+        expect(peer.client.startSignIn).not.toHaveBeenCalled();
+        expect(peer.instance.settings.querySelector('p')!.textContent).toBe(t('plexConnectedAs', { user: 'Mom', server: 'kfam00' }));
+        peer.instance.leave();
+      }
+    } finally { for (const peer of peers) peer.instance.dispose(); }
     instance.dispose();
+  });
+
+  it('uses a profile changed in another picker and stops reusing it after disconnect', async () => {
+    store.sessions.set('user-1', { owner: 'user-1', accountToken: 'account-token',
+      user: { uuid: 'u2', title: 'Kid', admin: false, protected: false }, userToken: 'token-u2', serverId: 'srv1', serverName: 'kfam00' });
+    const first = picker(fakeClient()).instance;
+    const client = fakeClient();
+    const nextLink = { ...link, token: 'new-server-token' };
+    client.connect.mockResolvedValueOnce(link).mockResolvedValueOnce(nextLink);
+    const second = picker(client).instance;
+    try {
+      second.openPlaylists();
+      await vi.waitFor(() => expect(client.playlists).toHaveBeenCalledWith(link, expect.any(AbortSignal)));
+      second.leave();
+      first.element.click();
+      await vi.waitFor(() => expect(body.querySelector('.plex-user-chip')?.hidden).toBe(false));
+      body.querySelector('.plex-user-chip')!.click();
+      await vi.waitFor(() => expect(body.querySelectorAll('.plex-user')).toHaveLength(2));
+      body.querySelectorAll('.plex-user')[0]!.click();
+      const form = body.querySelector('.plex-pin')!;
+      form.querySelector('input')!.value = '1234';
+      form.dispatchEvent(new Event('submit'));
+      await vi.waitFor(() => expect(store.sessions.get('user-1')?.userToken).toBe('token-u1'));
+      first.leave();
+
+      second.openPlaylists();
+      await vi.waitFor(() => expect(client.playlists).toHaveBeenCalledWith(nextLink, expect.any(AbortSignal)));
+      expect(client.servers).toHaveBeenLastCalledWith('token-u1');
+      expect(client.startSignIn).not.toHaveBeenCalled();
+      second.leave();
+      first.settings.querySelectorAll('button').forEach(node => {
+        if (node.getAttribute('title') === t('plexDisconnect')) node.dispatchEvent(new Event('click'));
+      });
+      await vi.waitFor(() => expect(store.sessions.has('user-1')).toBe(false));
+
+      second.openPlaylists();
+      await vi.waitFor(() => expect(button(t('plexSignIn'))).toBeDefined());
+      expect(client.servers).toHaveBeenCalledTimes(2);
+      expect(second.settings.querySelector('p')!.textContent).toBe(t('plexNotConnected'));
+    } finally { first.dispose(); second.dispose(); }
+  });
+
+  it('ignores a saved-session read that finishes after the app user changes', async () => {
+    const oldSession: PlexSession = { owner: 'user-1', accountToken: 'old-account',
+      user: { uuid: 'u1', title: 'Old user', admin: true, protected: false }, userToken: 'old-token', serverId: 'srv1', serverName: 'kfam00' };
+    const nextSession: PlexSession = { ...oldSession, owner: 'user-2', accountToken: 'new-account', userToken: 'new-token',
+      user: { uuid: 'u2', title: 'New user', admin: true, protected: false } };
+    let finishRead!: (value: PlexSession) => void;
+    const oldRead = new Promise<PlexSession>(resolve => { finishRead = resolve; });
+    store.load.mockImplementation((owner: string) => owner === 'user-1' ? oldRead : Promise.resolve(nextSession));
+    let owner = 'user-1';
+    const client = fakeClient();
+    const { instance } = picker(client, { owner: () => owner });
+    try {
+      instance.sync();
+      instance.element.click();
+      expect(button(t('plexSignIn'))).toBeUndefined();
+      owner = 'user-2'; instance.sync();
+      instance.openPlaylists();
+      await vi.waitFor(() => expect(body.querySelectorAll('.plex-nav')).toHaveLength(1));
+      finishRead(oldSession); await oldRead; await Promise.resolve();
+      expect(instance.settings.querySelector('p')!.textContent).toBe(t('plexConnectedAs', { user: 'New user', server: 'kfam00' }));
+      expect(client.servers).toHaveBeenCalledWith('new-token');
+      expect(client.startSignIn).not.toHaveBeenCalled();
+    } finally { instance.dispose(); }
   });
 
   it('searches, previews nothing until asked, and adds checked songs with Plex title and artist', async () => {

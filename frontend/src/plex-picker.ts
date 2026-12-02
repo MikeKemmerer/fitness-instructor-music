@@ -47,6 +47,7 @@ export function createPlexPicker(context: {
   const client = context.client ?? createPlexClient();
   let session: PlexSession | null = null;
   let sessionOwner: string | null = null;
+  let sessionRequest = 0;
   let link: PlexLink | null = null;
   let dialog: HTMLDialogElement | null = null;
   let dismiss: (() => void) | undefined;
@@ -62,17 +63,25 @@ export function createPlexPicker(context: {
   settingsActions.append(connectButton, switchButton, disconnectButton);
   settings.append(element('h2', '', t('plexTitle')), settingsStatus, settingsActions);
 
-  async function currentSession(): Promise<PlexSession | null> {
+  async function currentSession(refresh = false): Promise<PlexSession | null> {
     const owner = context.owner();
-    if (sessionOwner !== owner) {
-      session = null; link = null; sessionOwner = owner;
-      try { session = await loadPlexSession(owner); } catch { session = null; }
-      if (sessionOwner !== owner) return null;
+    if (refresh || sessionOwner !== owner) {
+      const request = ++sessionRequest;
+      if (sessionOwner !== owner) { session = null; link = null; }
+      sessionOwner = owner;
+      let next: PlexSession | null = null;
+      try { next = await loadPlexSession(owner); } catch {}
+      if (disposed || request !== sessionRequest || owner !== context.owner()) return null;
+      if (next?.owner !== owner) next = null;
+      if (!next || next.accountToken !== session?.accountToken || next.userToken !== session?.userToken
+        || next.user.uuid !== session?.user.uuid || next.serverId !== session?.serverId) link = null;
+      session = next;
     }
     return session;
   }
 
   async function remember(next: PlexSession, nextLink: PlexLink): Promise<void> {
+    sessionRequest++;
     session = next; link = nextLink; sessionOwner = next.owner;
     await savePlexSession(next);
     renderSettings();
@@ -80,6 +89,7 @@ export function createPlexPicker(context: {
 
   async function forget(): Promise<void> {
     const owner = context.owner();
+    sessionRequest++;
     session = null; link = null; sessionOwner = owner;
     try { await clearPlexSession(owner); } catch {}
     renderSettings();
@@ -101,13 +111,17 @@ export function createPlexPicker(context: {
 
   /** Reaches the remembered server, reconnecting when the cached link is gone. */
   async function serverLink(signal?: AbortSignal): Promise<PlexLink> {
-    if (link) return link;
     const active = await currentSession();
     if (!active?.serverId) throw new Error('plex_signin_required');
+    if (link) return link;
+    const current = () => {
+      if (disposed || signal?.aborted || session !== active || active.owner !== context.owner()) throw new Error('plex_cancelled');
+    };
     const target = (await client.servers(active.userToken)).find(server => server.id === active.serverId);
-    if (signal?.aborted) throw new Error('plex_cancelled');
+    current();
     if (!target) throw new Error('plex_server_unreachable');
-    link = await client.connect(target);
+    const connected = await client.connect(target);
+    current(); link = connected;
     return link;
   }
 
@@ -141,6 +155,7 @@ export function createPlexPicker(context: {
     root.append(header, tabs, searchBox, body, feedback, footer, audio);
 
     let view: View = { name: 'connect' };
+    let loadingSession = true;
     const history: View[] = [];
     const selected = new Map<string, PlexTrack>();
     let busy = false;
@@ -366,7 +381,8 @@ export function createPlexPicker(context: {
       search.disabled = busy;
       footer.hidden = !connected;
       body.replaceChildren();
-      if (view.name === 'connect') renderConnect(view);
+      if (loadingSession) body.append(empty('plexLoading'));
+      else if (view.name === 'connect') renderConnect(view);
       else if (view.name === 'users') renderUsers(view);
       else if (view.name === 'servers') renderServers(view);
       else if (view.name === 'search') {
@@ -520,8 +536,10 @@ export function createPlexPicker(context: {
     root.addEventListener('close', () => { if (dialog === root) dismiss?.(); });
     document.body.append(root); root.showModal();
     void (async () => {
-      const active = await currentSession();
+      const active = await currentSession(true);
       if (dialog !== root) return;
+      try { current(); } catch { dismiss?.(); return; }
+      loadingSession = false; renderSettings();
       if (!active) { view = { name: 'connect' }; render(); return; }
       if (mode === 'account') { await chooseUser(); return; }
       show({ name: mode === 'playlists' ? 'playlists' : 'search' });
