@@ -1,6 +1,6 @@
 declare module 'signalsmith-stretch' {
   export interface StretchNode extends AudioWorkletNode {
-    addBuffers(buffers: Float32Array[]): Promise<number>;
+    addBuffers(buffers: Float32Array[], transfer?: Transferable[]): Promise<number>;
     schedule(value: {
       input: number;
       output: number;

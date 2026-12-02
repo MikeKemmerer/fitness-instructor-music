@@ -65,6 +65,14 @@ export class CloudAuth {
     }
   }
 
+  // Browsers omit Origin on same-origin GETs, so a renewing read accepts a missing Origin only
+  // when Fetch Metadata does not report a cross-site or same-site request.
+  readOrigin(headers: Headers): void {
+    if (headers.get('origin') !== null) return this.origin(headers);
+    const site = headers.get('sec-fetch-site');
+    if (site !== null && site !== 'same-origin' && site !== 'none') throw new ApiError(403, 'origin_forbidden');
+  }
+
   token(headers: Headers): string | null {
     // Authorization header takes precedence: a same-site cookie would be masked by it anyway, and
     // browsers that reject the cross-site session cookie (Safari ITP, third-party-cookie blocking)

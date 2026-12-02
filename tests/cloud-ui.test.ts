@@ -73,7 +73,7 @@ vi.mock('../frontend/src/ui', async original => ({
 }));
 
 function session(role: CloudSession['user']['role'] = 'editor', id = 'instructor'): CloudSession {
-  return { user: { id, username: id, role, authVersion: 1 }, expiresAt: Date.now() + 3_600_000, csrfToken: 'memory-only-csrf' };
+  return { user: { id, username: id, role, authVersion: 1 }, expiresAt: Date.now() + CLOUD_SESSION_DURATION_MS, csrfToken: 'memory-only-csrf' };
 }
 
 function json(value: unknown, status = 200): Response {
@@ -1752,8 +1752,11 @@ describe('parallel cloud downloads', () => {
       const blocked = Promise.allSettled([blocking]);
       const queued = libraryHarness();
       let now = Date.now();
-      queued.fetcher.mockImplementation(async (input, options) => String(input) === '/api/routines'
-        ? json({ error: 'session_expired' }, 401) : harness.fetcher(input, options));
+      queued.fetcher.mockImplementation(async (input, options) => {
+        const path = String(input);
+        if (path === '/api/routines' || path === '/api/auth/session') return json({ error: 'session_expired' }, 401);
+        return harness.fetcher(input, options);
+      });
       const client = createCloudClient({ fetch: queued.fetcher, now: () => now });
       client.admitSession(session());
       const library = createCloudLibrary({ ...queued, client });
@@ -1776,7 +1779,7 @@ describe('parallel cloud downloads', () => {
           expect(harness.active()).toBe(2);
         } else if (interruption === 'identity') client.admitSession(session('editor', 'another-instructor'));
         else if (interruption === 'logout') client.invalidate();
-        else if (interruption === 'expiry') now += 3_600_001;
+        else if (interruption === 'expiry') now += CLOUD_SESSION_DURATION_MS + 1;
         else await expect(client.request('/api/routines')).rejects.toMatchObject({ status: 401 });
         blocker.abort();
         await blocked;
@@ -1846,7 +1849,7 @@ describe('explicit household replacement', () => {
       await page.goto(`${server.resolvedUrls!.local[0]}cache-regression`);
       await page.waitForFunction(() => 'cacheTest' in globalThis);
       const data = await fixture();
-      const result = await page.evaluate(async envelope => {
+      const result = await page.evaluate(async ({ envelope, sessionDurationMs }) => {
         const api = (globalThis as unknown as { cacheTest: typeof import('../frontend/src/offline')
           & typeof import('../frontend/src/cloud-library') & typeof import('../frontend/src/cloud-client') }).cacheTest;
         const oldBytes = api.generateDemoWav(2, 100, 'soft');
@@ -1883,7 +1886,7 @@ describe('explicit household replacement', () => {
           return json({ asset, chunkBytes: api.CLOUD_CHUNK_BYTES, chunkCount: 1 });
         } });
         client.admitSession({ user: { id: 'editor', username: 'editor', role: 'editor', authVersion: 1 },
-          csrfToken: 'fixture', expiresAt: Date.now() + 60_000 });
+          csrfToken: 'fixture', expiresAt: Date.now() + sessionDurationMs });
         const reader = api.createCloudLibrary({ client });
         await reader.open(source.id, true);
         const writer = api.createCloudLibrary({ client, getTrackBlob: async () => newBytes });
@@ -1895,7 +1898,7 @@ describe('explicit household replacement', () => {
           newHash: await api.cloudHash((await api.getTrackBlob(newId))!), expectedOld: oldAsset.sha256,
           expectedNew: newAsset.sha256, sourceUnchanged: JSON.stringify(source) === original,
           publicationUnchanged: JSON.stringify(reopened) === JSON.stringify(publication) };
-      }, data.envelope);
+      }, { envelope: data.envelope, sessionDurationMs: CLOUD_SESSION_DURATION_MS });
       expect(result.newId).not.toBe('entry-a'); expect(result.oldHash).toBe(result.expectedOld);
       expect(result.newHash).toBe(result.expectedNew); expect(result.newHash).not.toBe(result.oldHash);
       expect(result.sourceUnchanged).toBe(true); expect(result.publicationUnchanged).toBe(true);

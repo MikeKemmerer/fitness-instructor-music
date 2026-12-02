@@ -9,7 +9,7 @@ import { beatmatchPreparationError, beepOffsets, createPlayer, projectCues, tran
 import { newRoutine, type Cue, type Filler, type FillerRecording, type Track } from '../shared/routine';
 import type { Player, PlayerState } from '../shared/player-contract';
 import { newMusicPlaylist, routineClassAudio, type ClassAudio } from '../shared/class-plan';
-import { estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, runtimePcmBytes } from '../frontend/src/native-audio';
+import { estimateRuntimePcm, MAX_RUNTIME_PCM_BYTES, reserveRuntimePcm, runtimePcmBytes } from '../frontend/src/native-audio';
 import { planBeatmatchTransition } from '../frontend/src/routine-timing';
 import { tempoInputAt, trackTempoMap } from '../frontend/src/tempo-stretch';
 
@@ -24,7 +24,7 @@ const recording = vi.hoisted(() => ({ get: vi.fn(), blob: vi.fn(), requested: []
 const tempoRenderer = vi.hoisted(() => ({ render: vi.fn() }));
 vi.mock('../frontend/src/tempo-stretch', async importOriginal => {
   const original = await importOriginal<typeof import('../frontend/src/tempo-stretch')>();
-  return { ...original, renderPitchPreserved: tempoRenderer.render };
+  return { ...original, renderTempoTrack: tempoRenderer.render };
 });
 vi.mock('../frontend/src/filler-audio', async original => {
   const actual = await original<typeof import('../frontend/src/filler-audio')>();
@@ -427,6 +427,17 @@ describe('local Web Audio player', () => {
       reject: () => reject(new Error('decode_failed')),
     };
   };
+  const renderTempo = (offset: number) => {
+    const outputs: AudioBuffer[] = [];
+    tempoRenderer.render.mockImplementation(async (holder: { buffer: AudioBuffer | null }, _points: unknown, duration: number) => {
+      const source = holder.buffer!;
+      holder.buffer = null;
+      const buffer = { ...source, duration, length: Math.round(duration * 44100) } as AudioBuffer;
+      outputs.push(buffer);
+      return { buffer, offset };
+    });
+    return outputs;
+  };
 
   it('leaves ordinary playback unchanged and blocks unconfirmed, missing, or invalid beatmatch grids', async () => {
     const value = routine();
@@ -475,8 +486,7 @@ describe('local Web Audio player', () => {
       firstBeat: values.firstOut, after: { mode: 'none', beatmatch: {} } };
     value.tracks[1] = { ...value.tracks[1]!, bpm: values.incomingBpm, targetBpm: values.incomingTarget,
       firstBeat: values.firstIn };
-    tempoRenderer.render.mockImplementation(async (source: AudioBuffer, _points: unknown, duration: number) =>
-      ({ ...source, duration, length: Math.round(duration * 44100) }) as AudioBuffer);
+    renderTempo(0);
 
     await player.load(value);
     expect(tempoRenderer.render).toHaveBeenCalledTimes(2);
@@ -945,6 +955,77 @@ describe('local Web Audio player', () => {
     expect(state.phase).toBe('walk-in');
   });
 
+  const prefetchClass = () => {
+    storage.durations = [12, 10, 14, 11, 9];
+    const value = routine();
+    const walkIn = value.tracks.slice(3).map(item => ({ ...item, cues: [] }));
+    value.tracks = value.tracks.slice(0, 3);
+    value.tracks[0].targetBpm = 132;
+    const audio: ClassAudio = { crossfade: 2, walkIn: { ...newMusicPlaylist(), tracks: walkIn } };
+    return { value, audio };
+  };
+
+  it('prefetches the tempo-rendered first routine song during walk-in and reuses it at Start Routine', async () => {
+    const { value, audio } = prefetchClass();
+    const outputs = renderTempo(0.1);
+    await player.load(value, audio);
+    expect(tempoRenderer.render).not.toHaveBeenCalled();
+    expect(storage.requested).not.toContain('0');
+    await player.play();
+    await vi.waitFor(() => expect(tempoRenderer.render).toHaveBeenCalledOnce());
+    expect(tempoRenderer.render.mock.calls[0][2]).toBeCloseTo(12 * 120 / 132, 2);
+    expect(state).toMatchObject({ phase: 'walk-in', error: null });
+    await player.advance!();
+    expect(state).toMatchObject({ phase: 'routine', trackIndex: 0, error: null });
+    expect(storage.requested.filter(id => id === '0')).toHaveLength(1);
+    expect(tempoRenderer.render).toHaveBeenCalledOnce();
+    const source = MockContext.latest.sources.find(item => item.buffer === outputs[0]);
+    expect(source?.start).toHaveBeenCalledWith(expect.any(Number), expect.closeTo(0.1, 6));
+  });
+
+  it('keeps walk-in playing when memory blocks the routine prefetch and never starts unrendered routine audio', async () => {
+    const { value, audio } = prefetchClass();
+    const outputs = renderTempo(0.1);
+    await player.load(value, audio);
+    const pressure = reserveRuntimePcm(MAX_RUNTIME_PCM_BYTES - runtimePcmBytes() - 4 * 1024 * 1024);
+    try {
+      await player.play();
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(state).toMatchObject({ phase: 'walk-in', status: 'playing', error: null });
+      expect(tempoRenderer.render).not.toHaveBeenCalled();
+      expect(storage.requested).not.toContain('0');
+      await expect(player.advance!()).rejects.toThrow('audio_memory_limit');
+      expect(state).toMatchObject({ phase: 'walk-in', status: 'playing', error: 'audio_memory_limit' });
+      expect(MockContext.latest.sources.some(source => source.buffer?.duration === 12)).toBe(false);
+    } finally {
+      pressure();
+    }
+    await player.advance!();
+    expect(state).toMatchObject({ phase: 'routine', trackIndex: 0, error: null });
+    expect(tempoRenderer.render).toHaveBeenCalledOnce();
+    const source = MockContext.latest.sources.find(item => item.buffer === outputs[0]);
+    expect(source?.start).toHaveBeenCalledWith(expect.any(Number), expect.closeTo(0.1, 6));
+  });
+
+  it('re-renders a beatmatched song without its incoming blend after a manual Next', async () => {
+    storage.durations = [60, 60, 60];
+    const value = routine();
+    value.beepEvery = value.beepRemaining = 0;
+    value.tracks = value.tracks.map(item => ({ ...item, duration: 60, cues: [] }));
+    value.tracks[0] = { ...value.tracks[0]!, bpm: 90, targetBpm: 95, firstBeat: 0.37, after: { mode: 'none', beatmatch: {} } };
+    value.tracks[1] = { ...value.tracks[1]!, bpm: 110, targetBpm: 115, firstBeat: 2.5 };
+    const outputs = renderTempo(0.1);
+    await player.load(value);
+    expect(tempoRenderer.render).toHaveBeenCalledTimes(2);
+    await player.play();
+    await player.next();
+    expect(state).toMatchObject({ trackIndex: 1, error: null });
+    expect(tempoRenderer.render).toHaveBeenCalledTimes(3);
+    expect(tempoRenderer.render.mock.calls[2][2]).toBeCloseTo(60 * 110 / 115, 2);
+    expect(MockContext.latest.sources.find(source => source.buffer === outputs[2])?.start).toHaveBeenCalled();
+    expect(MockContext.latest.sources.some(source => source.buffer === outputs[1])).toBe(false);
+  });
+
   it.each(['after', 'walk-out', 'finished'] as const)('class natural routine completion routes to %s', async target => {
     const audio = classAudio();
     delete audio.walkIn;
@@ -1105,24 +1186,30 @@ describe('local Web Audio player', () => {
         return { duration, length: duration * 44100, numberOfChannels: 2 };
       }
     });
-    const value = routine();
-    value.filler = privateFiller('long-default', 255);
-    await player.load(value);
-    await player.play();
-    await advance(1);
-    const current = MockContext.latest.sources[0];
-    await expect(player.next()).rejects.toThrow('audio_memory_limit');
-    expect(state).toMatchObject({ status: 'playing', trackIndex: 0, error: 'audio_memory_limit' });
-    expect(current.disconnect).not.toHaveBeenCalled();
-    expect(storage.decoded).toEqual([255, 255]);
-    expect(() => player.hold()).not.toThrow();
-    await advance(253);
-    expect(state).toMatchObject({ status: 'filler', holding: true });
-    await advance(255);
-    await player.continue();
-    expect(state).toMatchObject({ status: 'playing', trackIndex: 1, error: null });
-    expect(storage.decoded).toContain(254);
-    expect(Math.max(...reservations, runtimePcmBytes())).toBeLessThanOrEqual(MAX_RUNTIME_PCM_BYTES);
+    // Other runtime PCM leaves 256 MiB, which fits two of these songs but not a third.
+    const pressure = reserveRuntimePcm(MAX_RUNTIME_PCM_BYTES - 256 * 1024 * 1024);
+    try {
+      const value = routine();
+      value.filler = privateFiller('long-default', 255);
+      await player.load(value);
+      await player.play();
+      await advance(1);
+      const current = MockContext.latest.sources[0];
+      await expect(player.next()).rejects.toThrow('audio_memory_limit');
+      expect(state).toMatchObject({ status: 'playing', trackIndex: 0, error: 'audio_memory_limit' });
+      expect(current.disconnect).not.toHaveBeenCalled();
+      expect(storage.decoded).toEqual([255, 255]);
+      expect(() => player.hold()).not.toThrow();
+      await advance(253);
+      expect(state).toMatchObject({ status: 'filler', holding: true });
+      await advance(255);
+      await player.continue();
+      expect(state).toMatchObject({ status: 'playing', trackIndex: 1, error: null });
+      expect(storage.decoded).toContain(254);
+      expect(Math.max(...reservations, runtimePcmBytes())).toBeLessThanOrEqual(MAX_RUNTIME_PCM_BYTES);
+    } finally {
+      pressure();
+    }
   });
 
   it.each([false, true])('native decode survives Stop as a guarded reservation until late settlement (timeout=%s)', async timeout => {
