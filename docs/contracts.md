@@ -153,6 +153,11 @@ Credentials (`accountToken`, chosen user, `userToken`, server id/name) live only
 the record; app sign-out and hosted identity resets delete the database. Only the random
 `fitness-plex-client-id` is in localStorage. CSP allows `https://plex.tv` (connect) and
 `https://*.plex.direct:*` (connect, media, img). Only owners/editors see Plex.
+Routine, playlist, Songs and Fillers imports share that per-user session. Each
+picker reloads it when opened, so signing in once is sufficient and profile changes
+or disconnects replace cached credentials and server connections on the next open.
+Pending reads and connections from an earlier app user cannot replace the current
+session. The sign-in action is not shown while the saved session is being loaded.
 
 ## Playlist Workspace (September 17)
 
