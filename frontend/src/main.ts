@@ -1467,6 +1467,7 @@ async function openRoutineTrash(): Promise<void> {
         element('span', 'muted', t(entry.cloud ? 'householdFilter' : 'localFilter')));
       const restore = iconButton(t('restoreRoutine', { name: entry.value.name }), RotateCcw, () => {
         if (busy) return;
+        let restored = false;
         busy = true; close.disabled = true; buttons.forEach(button => { button.disabled = true; }); feedback.textContent = t('cloudWorking');
         void (async () => {
           try {
@@ -1488,12 +1489,14 @@ async function openRoutineTrash(): Promise<void> {
             workingCopies = await listRoutineWorkingCopies(); assert();
             cachedCloudRoutines = await listCloudRoutines(); assert();
             renderRoutineLibrary(); row.remove(); buttons.splice(buttons.indexOf(restore), 1);
+            restored = true;
             feedback.textContent = t('routineRestored', { name: entry.value.name });
           } catch (error) {
             if (!active.signal.aborted) feedback.textContent = errorMessage(error);
           } finally {
             busy = false; close.disabled = false;
             buttons.forEach(button => { button.disabled = button.dataset.offline === 'true'; });
+            if (restored) (buttons.find(button => !button.disabled) ?? close).focus();
           }
         })();
       }, true);
@@ -1505,8 +1508,6 @@ async function openRoutineTrash(): Promise<void> {
 
 function renderRoutineLibrary(): void {
   const playerRole = hostedPilot && getCloudRole() === 'player';
-  routineTrash.hidden = hostedPilot && !['owner', 'editor'].includes(getCloudRole() ?? '');
-  routineTrash.disabled = editorBusy || transportOperation.pending;
   for (const [source, button] of sourceButtons) {
     button.disabled = editorBusy || (playerRole && source === 'local');
     button.checked = librarySources.has(source as 'local' | 'household') && !(playerRole && source === 'local');
@@ -2446,6 +2447,7 @@ function syncAvailability(): void {
   if (validationErrors.length) save.setAttribute('aria-describedby', validation.id);
   else save.removeAttribute('aria-describedby');
   const author = !hostedPilot || ['owner', 'editor'].includes(getCloudRole() ?? '');
+  routineTrash.hidden = !author; routineTrash.disabled = busy;
   for (const button of [save, lock, duplicate]) button.hidden = !author || !routineOpen;
   localSelection.hidden = true;
   newDraft.hidden = !author || routineOpen; newDraft.disabled = busy;
