@@ -2211,6 +2211,8 @@ function probeDuration(file: File): Promise<number> {
 }
 
 const CONVERTED_DURATION_EPSILON = (1024 + 1) / AAC_IMPORT.sampleRate;
+// Native AAC decoders can expose encoder priming plus the final padded frame.
+const NATIVE_AAC_DURATION_EPSILON = (2 * 1024 + 1) / AAC_IMPORT.sampleRate;
 const NATIVE_DECODE_TIMEOUT_MS = 30_000;
 let nativeDecodePending = false;
 
@@ -2451,7 +2453,7 @@ async function decodeNative(
   const metadataDuration = await probeDuration(file);
   session?.assert();
   onMetadata?.(metadataDuration);
-  if (expectedDuration !== undefined && Math.abs(metadataDuration - expectedDuration) > CONVERTED_DURATION_EPSILON) {
+  if (expectedDuration !== undefined && Math.abs(metadataDuration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
     throw new Error('audio_duration_mismatch');
   }
   const bytes = await file.arrayBuffer();
@@ -2487,7 +2489,7 @@ async function decodeNative(
   if (!Number.isSafeInteger(decoded.length) || decoded.length <= 0 ||
     !Number.isInteger(decoded.numberOfChannels) || decoded.numberOfChannels < 1 || decoded.numberOfChannels > AAC_IMPORT.maxChannels ||
     decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_BYTES) throw new Error('audio_memory_limit');
-  if (expectedDuration !== undefined && Math.abs(decoded.duration - expectedDuration) > CONVERTED_DURATION_EPSILON) {
+  if (expectedDuration !== undefined && Math.abs(decoded.duration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
     throw new Error('audio_duration_mismatch');
   }
   if (expectedChannels !== undefined && decoded.numberOfChannels !== expectedChannels) throw new Error('audio_channel_mismatch');
@@ -2561,7 +2563,7 @@ async function convertTrack(
     const output = new File([converted.blob], `converted${AAC_IMPORT.extension}`, { type: AAC_IMPORT.contentType });
     const decodedDuration = await decodeNative(output, session, converted.duration, undefined, container.channels);
     assertActive();
-    if (expectedDuration !== undefined && Math.abs(decodedDuration - expectedDuration) > CONVERTED_DURATION_EPSILON) {
+    if (expectedDuration !== undefined && Math.abs(decodedDuration - expectedDuration) > NATIVE_AAC_DURATION_EPSILON) {
       throw new Error('audio_duration_mismatch');
     }
     return converted;

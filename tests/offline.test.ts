@@ -4395,11 +4395,12 @@ describe('bounded file import', () => {
     expect(stores.tracks.size).toBe(1);
   });
 
-  it('rejects a converted native decode drift of 30ms before storage', async () => {
+  it('accepts AAC priming and final-frame padding without changing the source timeline', async () => {
     const duration = (9600 - 312) / 48000;
-    browserAudio(duration, duration + 0.03);
-    await expect(storeTrack(opusFile())).rejects.toThrow('audio_duration_mismatch');
-    expect(stores.tracks.size).toBe(0);
+    browserAudio(duration + 0.04, duration + 0.04);
+    const track = await storeTrack(opusFile());
+    expect(track.duration).toBe(duration);
+    expect(stores.tracks.size).toBe(1);
   });
 
   it.each([0, -1, NaN, Infinity, 361])('rejects invalid converter duration %s before storage', async duration => {
