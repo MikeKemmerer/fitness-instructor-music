@@ -1,6 +1,6 @@
 # Fitness Music Player: Current Workflows
 
-Status: September 17, 2026. Playlist and uploaded-audio changes are implemented in this source
+Version 0.3.0. Library and compact routine changes are implemented in this source
 checkout, awaiting remote verification, with remaining limits documented below.
 This is not a claim that the new build is deployed. Use the Azure app and check its
 footer build timestamp for the installed release. Do not start a local preview or
@@ -12,15 +12,15 @@ these changes; it is historical, not the current operating guide.
 ## Quick Recipes
 
 1. **Create:** Routines > New routine > name > Track order > Add track >
-   From audio library or Import audio > order songs/add cues > choose phases and fillers > Save.
+   From audio library, From Plex or Import audio > order songs/add cues > choose phases and fillers > Save.
 2. **Duplicate:** open a routine > More actions > Duplicate to new routine > enter an independent name >
    edit the complete copy > Save. New routine is hidden while one is open.
 3. **Fine-tune:** open an unlocked draft > Teach > wait for automatic preparation >
    Edit cue times > type, nudge or drag a selected cue > Save.
 4. **Teach:** open the intended routine > Teach > check the complete phase queue >
    Start class > Play. Opening/preparation/Class Mode entry remain silent.
-5. **Playlists:** Playlists > New music playlist > name > Add track > From audio library
-   or Import audio > order and levels > Save. Return to
+5. **Playlists:** Library > Playlists > New music playlist > name > Add track > From audio library,
+   From Plex or Import audio > order and levels > Save. Return to
    Routines and explicitly choose it for walk-in or walk-out.
 6. **Close:** Close routine at the top of the editor > Save, Discard changes or Cancel. To start another routine, use **Open different routine > New routine**.
    Save uses the same local-first path; closing does not delete the library/audio.
@@ -48,7 +48,7 @@ duration, preview controls, move up/down (or drag the handle) and a one-line
 has no class phases, cues, filler, cue beeps or BPM controls; existing stored BPM
 is retained. **Add track** offers the same three sources as a routine: **From audio
 library**, **From Plex** (single songs; the toolbar's **Import from Plex** still imports whole
-playlists) and **From this device**. Save commits locally before attempting Cloud synchronization. Pending
+playlists) and **Import audio** from this device. Save commits locally before attempting Cloud synchronization. Pending
 saves and later unsaved edits remain distinct. Editing a playlist never silently
 changes a routine that already adopted its saved tracks.
 
@@ -59,7 +59,7 @@ offer destructive editing. Routine deletion does not delete the uploaded music.
 **Remove from playlist** likewise removes only that song occurrence.
 
 Expand **Library > Songs** (or **Fillers**) to manage uploaded audio. Songs and
-Fillers are the same collapsible section with its own upload area (one file or a
+Fillers use matching collapsible sections, each with its own upload area (one file or a
 batch), search, and compact rows: title, artist, duration, **BPM** and **Level**,
 with Play/Pause, **Re-scan**, Edit and Delete icon buttons. Settings no longer has
 uploads. After an upload the app scans BPM and loudness once and saves them with the

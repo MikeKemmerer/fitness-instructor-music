@@ -1925,7 +1925,6 @@ playlistsSection.body.append(playlistEditor.element);
 const fillersDisclosure = sectionDisclosure(t('managedFillers'), 'library-section', '');
 fillersDisclosure.body.append(fillerLibrary.element);
 const fillersSection = hostedPilot ? fillerSection.element : fillersDisclosure.element;
-if (hostedPilot) fillerSection.body.append(fillerLibrary.element);
 panels.playlists.append(playlistsSection.element, songLibrary.element, fillersSection);
 panels.settings.append(settingsHeading, appearance, demoSettings, plexPicker.settings, storage);
 

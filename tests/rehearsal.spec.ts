@@ -1493,7 +1493,7 @@ test('real drum BPM analysis and recorded filler work from the editor', async ({
   await expect(drum.locator('.bpm-result')).toContainText('Estimated BPM: 120', { timeout: 30000 });
   await drum.getByRole('button', { name: 'Apply BPM and first beat', exact: true }).click();
   await expect(drum.getByRole('spinbutton', { name: 'Source', exact: true })).toHaveValue('120');
-  expect(Number(await drum.getByLabel('First beat (seconds)', { exact: true }).inputValue())).toBeLessThan(0.1);
+  expect(Number(await drum.getByRole('spinbutton', { name: 'First beat', exact: true }).inputValue())).toBeLessThan(0.1);
   await openDisclosure(page.locator('#panel-edit .transition-details'));
   await page.getByRole('combobox', { name: 'Filler sound', exact: true }).selectOption('lofi');
   await expect(page.getByRole('spinbutton', { name: 'Filler BPM', exact: true })).toBeDisabled();
@@ -1582,6 +1582,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   const playing = await probe();
   const clock = await page.locator('.class-clock').textContent();
   await page.getByRole('tab', { name: 'Library', exact: true }).click();
+  await openLibrarySection(page, 'Fillers');
   await expect(library.getByRole('button', { name: 'Refresh filler library', exact: true })).toBeEnabled();
   await recordings.selectOption({ label: 'UserFiller (1 s)' });
   page.once('dialog', async dialog => { expect(dialog.message()).toContain('UserFiller'); await dialog.dismiss(); });
@@ -1639,7 +1640,7 @@ test('UserFiller imports, previews, loops, archives without stopping class, and 
   await page.goto('/');
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await automaticReady(page);
-  expect(await page.evaluate(async () => (await indexedDB.databases()).find(database => database.name === 'fitness-rehearsal')?.version)).toBe(8);
+  expect(await page.evaluate(async () => (await indexedDB.databases()).find(database => database.name === 'fitness-rehearsal')?.version)).toBe(9);
   await context.setOffline(true);
   await page.reload();
   const failures: string[] = [];

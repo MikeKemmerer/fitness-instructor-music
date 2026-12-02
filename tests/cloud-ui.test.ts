@@ -2971,7 +2971,7 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     expect(appNodes.some(item => item.classList.contains('local-status'))).toBe(false);
   });
 
-  it.each(['owner', 'editor'] as const)('manages uploaded fillers as %s only in Settings, with explicit upload and retained class audio', async role => {
+  it.each(['owner', 'editor'] as const)('manages uploaded fillers as %s only in Library, without duplicate controls or changing class audio', async role => {
     const app = await bootCloudApp({ role, local: true });
     expect(appMocks.player.load).toHaveBeenCalledExactlyOnceWith(app.data.envelope.routine);
     appMocks.player.load.mockClear();
@@ -2986,7 +2986,7 @@ describe('main hosted orchestration with synthetic DOM and player', () => {
     const manager = await openManagedFillers();
     const panel = appNodes.find(node => node.classList.contains('filler-library'))!;
     const library = appNodes.find(node => node.className === 'playlists-panel')!;
-    expect(library.children).toContain(manager); expect(manager.querySelectorAll('.filler-library')).toContain(panel);
+    expect(library.children).toContain(manager); expect(manager.querySelectorAll('.filler-library')).toHaveLength(0);
     expect(appNodes.find(node => node.className === 'settings-panel')!.querySelectorAll('.media-library')).toHaveLength(0);
     expect(appNodes.find(node => node.className === 'edit-panel')!.children).not.toContain(panel);
     expect(panel.hidden).toBe(false);
