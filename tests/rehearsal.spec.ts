@@ -132,7 +132,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
     await page.getByRole('button', { name: 'Load demo', exact: true }).click();
     const edit = page.locator('#panel-edit');
-    await expect(edit.getByRole('button', { name: 'New routine', exact: true })).toBeHidden();
+    await expect(edit.locator('.new-routine-menu > summary')).toBeHidden();
     await expect(edit.locator('.routine-library')).toBeHidden();
     await edit.locator('.routine-name-field').getByRole('textbox', { name: 'Routine name', exact: true }).fill(`Unified synthetic ${viewport.width}`);
     await edit.getByRole('checkbox', { name: 'Pre-routine filler', exact: true }).check();
@@ -213,8 +213,14 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     expect(await actionRow.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
-    await expect(edit.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
+    const newRoutine = edit.locator('.new-routine-menu > summary');
+    await expect(newRoutine).toBeVisible();
+    await expect(edit.locator('.routine-advanced')).not.toHaveAttribute('open');
+    await newRoutine.click();
+    await expectMenuInsideViewport(edit.locator('.new-routine-menu .command-menu-items'));
+    await expect(edit.getByRole('button', { name: 'From Plex playlist', exact: true })).toBeVisible();
+    await newRoutine.press('Escape');
+    await expect(newRoutine).toBeFocused();
     expect(errors).toEqual([]);
   });
 }
@@ -1161,7 +1167,7 @@ test('full class workflow uses saved references, silent practice and real audio 
   });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/'); await page.getByRole('tab', { name: 'Routines', exact: true }).click();
-  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  await page.locator('.new-routine-menu > summary').click();
   await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
   await page.getByRole('textbox', { name: 'Routine name', exact: true }).fill('Synthetic full class');
   await page.locator('#app > input[type=file][aria-label="Import audio"]').setInputFiles([
@@ -1361,7 +1367,7 @@ test('Settings disables demo loading persistently without deleting existing rout
   await expect(loadDemo).toBeHidden();
   await page.getByRole('button', { name: 'Close routine', exact: true }).click();
   await page.getByRole('dialog', { name: 'Close routine', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
+  await expect(page.locator('.new-routine-menu > summary')).toBeVisible();
   await expect(loadDemo).toBeVisible();
   await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   const disableDemos = page.getByRole('checkbox', { name: 'Disable demos', exact: true });
@@ -1856,7 +1862,7 @@ test('editor acceptance workflow preserves 1:05.5, analyzed levels and bounded t
   await expect(page.locator('.brand-name')).toHaveText('Fitness Music Player');
   await page.getByRole('tab', { name: 'Routines', exact: true }).click();
   await expect(page.locator('details[data-track-id]')).toHaveCount(0);
-  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  await page.locator('.new-routine-menu > summary').click();
   await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Routine name', exact: true })).toHaveValue('My fitness routine');
   const wav = syntheticWav(70);

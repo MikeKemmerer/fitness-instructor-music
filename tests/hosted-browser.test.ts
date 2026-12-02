@@ -178,7 +178,7 @@ test.skipIf(!hosted).each([[1, 0], [2, 0], [1, 70000], [2, 2 * 1024 * 1024]])('i
     await login(page);
     await ready(page);
     await page.getByRole('tab', { name: 'Routines', exact: true }).click();
-    await page.getByRole('button', { name: 'New routine', exact: true }).click();
+    await page.locator('.new-routine-menu > summary').click();
     await page.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
     const input = { name: 'synthetic.opus', mimeType: 'audio/opus', buffer: encoded };
     await openTrackSources(page);
@@ -235,7 +235,7 @@ test.skipIf(!hosted).each([[1, 0], [2, 0], [1, 70000], [2, 2 * 1024 * 1024]])('i
       await offline.goto(origin);
       await offline.waitForFunction(() => navigator.serviceWorker.controller !== null);
       await offline.getByRole('tab', { name: 'Routines', exact: true }).click();
-      await offline.getByRole('button', { name: 'New routine', exact: true }).click();
+      await offline.locator('.new-routine-menu > summary').click();
       await offline.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
       await openTrackSources(offline);
       await browserExpect(offline.locator('#panel-edit').getByRole('button', { name: 'Import audio', exact: true })).toBeVisible();
@@ -293,8 +293,8 @@ async function closeRoutine(page: Page) {
   const dialog = page.getByRole('dialog', { name: 'Close routine', exact: true });
   await dialog.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await browserExpect(dialog).toHaveCount(0);
-  await browserExpect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
-  await browserExpect(page.getByRole('button', { name: 'New routine', exact: true })).toBeFocused();
+  await browserExpect(page.locator('.new-routine-menu > summary')).toBeVisible();
+  await browserExpect(page.locator('.new-routine-menu > summary')).toBeFocused();
   await browserExpect.poll(() => activeRoutinePointers(page)).toEqual([null, null, null, null]);
 }
 async function setSlider(control: Locator, percent: number) {
@@ -474,7 +474,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
       const cold = await context.newPage(); const errors: string[] = []; cold.on('pageerror', error => errors.push(error.message));
       cold.on('dialog', dialog => dialog.accept()); await login(cold);
       await cold.getByRole('tab', { name: 'Routines', exact: true }).click();
-      await cold.getByRole('button', { name: 'New routine', exact: true }).click();
+      await cold.locator('.new-routine-menu > summary').click();
       await cold.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
       const activeVoices = () => cold.evaluate(() => {
         const voices = (window as unknown as { pickerVoices: { context: AudioContext; start: number | null; stop: number | null }[] }).pickerVoices;
@@ -669,7 +669,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     await browserExpect.poll(() => workingCopies(page)).toEqual([]);
     expect(await audio(page)).toEqual(media);
     expect(calls.filter(call => call.method === 'DELETE').map(call => call.path)).toEqual([`/api/routines/${initial.envelope.routine.id}`]);
-    await browserExpect(page.getByRole('button', { name: 'New routine', exact: true })).toBeVisible();
+    await browserExpect(page.locator('.new-routine-menu > summary')).toBeVisible();
   }));
 
   test('review cold cached chooser opens non-active local and Cloud publications across offline reload', () => withHosted(async ({ page, context, calls }) => {
@@ -1359,7 +1359,7 @@ describe.skipIf(!hosted)('built hosted browser with real CloudApi and test-only 
     const author = await authorDevice.newPage();
     await observe(author); await login(author, 'editor');
     await author.getByRole('tab', { name: 'Routines', exact: true }).click();
-    await author.getByRole('button', { name: 'New routine', exact: true }).click();
+    await author.locator('.new-routine-menu > summary').click();
     await author.locator('.new-routine-menu .command-menu-items').getByRole('button', { name: 'New routine', exact: true }).click();
     await openTransitions(author);
     await browserExpect(author.getByRole('combobox', { name: 'Filler sound', exact: true }).locator('option').filter({ hasText: /^UserFiller \(1 s\)$/ })).toHaveCount(1);
