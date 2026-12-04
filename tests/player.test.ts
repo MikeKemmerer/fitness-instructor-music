@@ -803,7 +803,7 @@ describe('local Web Audio player', () => {
   it('class phases load silently, freeze outside cues and snapshots, and advance with one audio context', async () => {
     const audio = classAudio();
     await player.load(routine(), audio);
-    expect(state).toMatchObject({ phase: 'walk-in', status: 'idle', classElapsed: 0, currentCue: '', nextCue: '', canAdvance: false });
+    expect(state).toMatchObject({ phase: 'walk-in', status: 'idle', classElapsed: 0, currentCue: '', nextCue: '', canAdvance: true });
     audio.walkIn!.tracks[0].title = 'Changed library';
     await player.play();
     const context = MockContext.latest;
@@ -848,6 +848,27 @@ describe('local Web Audio player', () => {
     expect(context.sources).toHaveLength(starts);
     await player.play();
     expect(state.phase).toBe('walk-out');
+  });
+
+  it('Advance starts the next phase from a cold start without playing walk-in music', async () => {
+    const audio = classAudio();
+    await player.load(routine(), audio);
+    expect(state).toMatchObject({ phase: 'walk-in', status: 'idle', canAdvance: true });
+    await player.advance!();
+    expect(state).toMatchObject({ phase: 'before', status: 'filler', classElapsed: 0 });
+    player.pause();
+    expect(state).toMatchObject({ phase: 'before', status: 'paused', canAdvance: false });
+    await player.advance!();
+    expect(state).toMatchObject({ phase: 'before', status: 'paused' });
+    player.stop();
+    expect(state).toMatchObject({ phase: 'before', status: 'idle', canAdvance: true });
+    await player.advance!();
+    expect(state).toMatchObject({ phase: 'routine', trackIndex: 0, status: 'playing', classElapsed: 0 });
+
+    await player.load(routine());
+    expect(state.canAdvance).toBeFalsy();
+    await player.advance!();
+    expect(state).toMatchObject({ status: 'idle', trackIndex: 0 });
   });
 
   it('Stop rewinds the current song silently and Previous uses the one-second boundary', async () => {

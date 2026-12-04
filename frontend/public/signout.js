@@ -1,4 +1,4 @@
-import { accessKeys, createAccessFeedback, isCloudSession, requestAuth } from './signin.js';
+import { accessKeys, createAccessFeedback, forgetSessionToken, isCloudSession, requestAuth } from './signin.js';
 
 export const signoutKeys = accessKeys;
 export const logoutUrl = '/signin.html';
@@ -60,6 +60,8 @@ export async function purgeHostedSession({ storage, tokenStorage, cacheStorage, 
     await deleteLocalDatabase(database);
     // Plex sign-in tokens are per device and must not outlive the app session.
     try { database.deleteDatabase('fitness-plex'); } catch {}
+    // "Keep me signed in" must not survive sign-out on this device.
+    forgetSessionToken(database);
   };
   try { await Promise.race([purge(), timeout]); }
   finally { active = false; clearTimeout(timer); }

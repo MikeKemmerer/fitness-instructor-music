@@ -20,6 +20,8 @@
       <input id="signin-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <label for="signin-password">Password</label>
       <input id="signin-password" name="password" type="password" autocomplete="current-password" required>
+      <label class="access-check" for="signin-remember"><input id="signin-remember" name="remember" type="checkbox" checked aria-describedby="signin-remember-hint"><span>Keep me signed in on this device</span></label>
+      <p id="signin-remember-hint" class="access-hint">Turn off on a shared device.</p>
       <button id="signin-submit" class="access-action" type="submit" aria-describedby="signin-status" disabled>Sign in</button>
       <p id="signin-status" role="status" aria-live="polite" aria-atomic="true"></p>
     </form>

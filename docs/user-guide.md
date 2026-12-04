@@ -1,11 +1,13 @@
 # Fitness Music Player: Current Workflows
 
-Version 0.3.2. Class Mode shows an approximate song waveform in the progress bar:
+Version 0.3.3. Teach and Class Mode show an approximate song waveform in the progress bar:
 taller bars indicate louder passages, the accent color marks played audio, and
 cue markers stay visible. It follows playback tempo and trimmed endings, works
 with offline audio, and cannot be tapped to seek during class. Fillers and
 forced-colors mode retain the plain progress bar. Audio quality is unchanged.
-Includes the 0.3.1 import, routine recovery and saved-cue improvements.
+Includes the 0.3.1 import, routine recovery and saved-cue improvements. Version 0.3.3
+also keeps you signed in after an app restart and lets **Start Routine** begin from a
+cold start.
 Settings > Demos starts with **Disable demos** checked; an explicitly saved opt-in
 is preserved. Uncheck it to load the synthetic practice routine. Mobile Teach
 keeps **Start class** and omits the native Fullscreen button.
@@ -153,6 +155,10 @@ or replace the sounds in saved routines.
 - One sign-in applies throughout the app. Cloud routine metadata loads after
    startup; opening a row selects it and prepares required audio. Sign in appears
    when authentication is required, not while connected or merely offline.
+- **Keep me signed in on this device** is on by default on the sign-in page, so
+   closing Safari or restarting the Home Screen app does not ask you to sign in
+   again until the 30-day session ends. Turn it off on a shared device. **Sign out**
+   forgets it.
 - Open the **Location** checkbox menu for Local/Cloud and the **Status** checkbox
    menu for Draft/Published. Multiple choices are allowed: either choice within a group matches,
    both groups must match. An empty group shows no matches. Star a routine and use
@@ -446,7 +452,9 @@ Save it deliberately. The legacy records are not deleted or bulk migrated. There
 is no separate class-setup authoring section at the bottom of Routines.
 
 The walk-in playlist repeats until **Start Announcements** or **Start Routine** is
-pressed. While walk-in plays, the first routine song is prepared in advance,
+pressed. These buttons also work before any music has played (or after **Stop**):
+press **Start Routine** to begin the routine immediately without walk-in music.
+While walk-in plays, the first routine song is prepared in advance,
 including any playback-BPM change, so Start Routine begins without a delay. A
 before-routine loop waits for **Start Routine**. The routine then follows
 its song order and per-song filler rules. Its end enters the after-routine loop, if

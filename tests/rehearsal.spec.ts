@@ -863,7 +863,8 @@ test('filler audition and playback-only class view work in portrait and landscap
   expect(await page.locator('.progress-fill').evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
   await page.emulateMedia({ forcedColors: 'none' });
   await page.getByRole('button', { name: 'Exit class mode', exact: true }).click();
-  await expect(waveform).toBeHidden();
+  await expect(waveform).toBeVisible();
+  await expect(page.locator('.practice-seek')).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Routines', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
 });

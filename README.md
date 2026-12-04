@@ -4,6 +4,11 @@ Private household fitness-class PWA. Public code, private music.
 
 ## Workflow Review
 
+Version 0.3.3 shows the song waveform in Teach as well as Class Mode, keeps you
+signed in across app restarts with an opt-out **Keep me signed in on this device**
+checkbox (cleared on sign-out), and lets **Start Routine** begin a class from a
+cold start or after Stop without playing walk-in music first.
+
 Version 0.3.2 adds a SoundCloud-style approximate song waveform to the Class Mode
 progress bar, retaining cue markers and played/unplayed progress without extra
 audio decoding or changing playback quality. It also adds compact Library source
@@ -94,7 +99,7 @@ release receipt; the earlier Azure deployment does not establish their availabil
 
 Server sessions last 30 days and slide forward another 30 days when the app checks the session with 15 days or less remaining. Active cloud requests trigger that check automatically. Ordinary expiry marks cloud access as requiring sign-in without stopping music, redirecting, purging downloads or disabling local class controls. Previously admitted prepared classes remain usable when offline or expired. Explicit sign-out or account switching is different: it invalidates other tabs and removes this app's private browser data. Offline copies cannot be remotely revoked. Keep the foreground app open during class; crash/reload recovery and real iPhone/Bluetooth reliability are not established by desktop tests.
 
-When a separate API origin requires a bearer fallback, it is kept in the current tab's session storage, not local storage. Other tabs may need their own sign-in; session storage remains accessible to scripts, unlike an HttpOnly cookie, and an iOS PWA restart may still clear it and require sign-in.
+When a separate API origin requires a bearer fallback, it is kept in the current tab's session storage, not local storage. If **Keep me signed in on this device** is checked (the default), sign-in also keeps the token in an IndexedDB database (`fitness-session`) so an iOS Home Screen restart or a new tab can restore it; sign-out deletes that database. Script-readable storage is weaker than an HttpOnly cookie, so uncheck the box on shared devices. Safari may still evict it after about 7 days without visiting the site in a Safari tab (Home Screen apps are exempt).
 
 The standalone local build does not contact Azure or Plex and has no cloud login. Browser imports stay in this browser's IndexedDB; choosing a file does not upload it anywhere.
 

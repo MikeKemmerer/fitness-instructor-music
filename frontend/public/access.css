@@ -29,6 +29,17 @@ p { font-size: 1rem; line-height: 1.6; margin-block: 16px; overflow-wrap: anywhe
 .access-form { display: grid; max-inline-size: 400px; gap: 10px; }
 .access-form label { font-weight: 600; margin-block-start: 8px; }
 .access-form input { inline-size: 100%; min-inline-size: 0; min-block-size: 48px; padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--text); font: inherit; }
+.access-form .access-check { display: flex; align-items: center; gap: 10px; min-block-size: 44px; font-weight: 400; cursor: pointer; }
+.access-form .access-check input { flex: none; inline-size: 24px; block-size: 24px; min-block-size: 0; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.access-hint { margin-block: -8px 0; color: var(--muted); font-size: .875rem; line-height: 1.4; }
+@supports not (accent-color: auto) {
+  .access-form .access-check { position: relative; }
+  .access-form .access-check input { position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .access-check span { display: inline-flex; align-items: center; gap: 10px; }
+  .access-check span::before { content: ""; flex: none; display: grid; place-items: center; inline-size: 24px; block-size: 24px; box-sizing: border-box; border: 2px solid var(--muted); border-radius: 4px; background: var(--background); color: var(--on-accent); font-weight: 700; line-height: 1; }
+  .access-check input:checked + span::before { content: "\2713"; content: "\2713" / ""; background: var(--accent); border-color: var(--accent); }
+  .access-check input:focus-visible + span::before { outline: 3px solid var(--accent); outline-offset: 2px; }
+}
 .access-form .access-action { inline-size: 100%; margin-block: 14px 0; }
 .access-form [role] { min-block-size: 3.2em; margin-block: 0; }
 .access-action:disabled { cursor: wait; opacity: .65; }

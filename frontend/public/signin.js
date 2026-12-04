@@ -4,6 +4,44 @@ import { API_ORIGIN } from './api-config.js';
 // for browsers (Safari ITP, and increasingly Chrome/Firefox) that block the cross-site session
 // cookie set by the standalone API origin.
 const SESSION_TOKEN_KEY = 'fitness-cloud-session-token';
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+// Must match the remembered-session constants in frontend/src/hosted-session.ts. "Keep me signed in"
+// keeps the bearer token in IndexedDB (never localStorage) so iPhone Home Screen restarts, which
+// clear sessionStorage, do not force another sign-in. Sign-out deletes this database.
+export const rememberedSession = { database: 'fitness-session', store: 'session', key: 'token' };
+
+export function rememberSessionToken(database, token, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer;
+    const finish = error => {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (error) reject(error); else resolve();
+    };
+    timer = setTimeout(() => finish(new Error('remember_timeout')), timeoutMs);
+    try {
+      if (!TOKEN_PATTERN.test(token)) throw new Error('remember_failed');
+      const request = database.open(rememberedSession.database, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore(rememberedSession.store); };
+      request.onerror = () => finish(new Error('remember_failed'));
+      request.onsuccess = () => {
+        const connection = request.result;
+        try {
+          const transaction = connection.transaction(rememberedSession.store, 'readwrite');
+          transaction.objectStore(rememberedSession.store).put(token, rememberedSession.key);
+          transaction.oncomplete = () => { connection.close(); finish(); };
+          transaction.onerror = transaction.onabort = () => { connection.close(); finish(new Error('remember_failed')); };
+        } catch (error) { connection.close(); finish(error); }
+      };
+    } catch (error) { finish(error); }
+  });
+}
+
+export function forgetSessionToken(database) {
+  try { database?.deleteDatabase(rememberedSession.database); } catch {}
+}
 
 export const accessKeys = {
   user: 'fitness-hosted-user', reset: 'fitness-hosted-reset', preferences: 'barre.appearance.v1',
@@ -55,7 +93,8 @@ export async function requestAuth(path, options, fetcher = window.fetch.bind(win
   finally { clearTimeout(timer); }
 }
 
-export async function signIn({ username, password, fetch: fetcher, storage, tokenStorage, replace, resetId, timeoutMs, useBearer = Boolean(API_ORIGIN) }) {
+export async function signIn({ username, password, fetch: fetcher, storage, tokenStorage, replace, resetId, timeoutMs,
+  useBearer = Boolean(API_ORIGIN), remember = false, persistence }) {
   if (storage.getItem(SESSION_TOKEN_KEY) !== null) storage.removeItem(SESSION_TOKEN_KEY);
   if (!useBearer) tokenStorage?.removeItem(SESSION_TOKEN_KEY);
   const previousReset = storage.getItem(accessKeys.reset);
@@ -87,6 +126,10 @@ export async function signIn({ username, password, fetch: fetcher, storage, toke
   if (remembered?.id !== session.user.id || remembered?.authVersion !== session.user.authVersion
     || remembered?.role !== session.user.role) storage.setItem(accessKeys.reset, `switch:${resetId()}`);
   if (useBearer) tokenStorage.setItem(SESSION_TOKEN_KEY, session.token);
+  // Best effort: a device that cannot persist the token still signs in for this tab.
+  if (useBearer && remember && persistence) {
+    try { await persistence.remember(session.token); } catch { persistence.forget(); }
+  } else persistence?.forget();
   replace('/');
 }
 
@@ -133,6 +176,7 @@ export function startSignInPage(owner = document, platform = window) {
   const submit = owner.getElementById('signin-submit');
   const status = owner.getElementById('signin-status');
   const cleanup = owner.getElementById('signin-cleanup');
+  const remember = owner.getElementById('signin-remember');
   if (!form || !username || !password || !submit || !status || !cleanup) return;
   let running = false;
   const feedback = createAccessFeedback(status, owner, platform);
@@ -154,6 +198,11 @@ export function startSignInPage(owner = document, platform = window) {
       const attempt = signIn({
         username: username.value.trim(), password: password.value, fetch: platform.fetch.bind(platform),
         storage: platform.localStorage, tokenStorage: platform.sessionStorage,
+        remember: remember?.checked === true,
+        persistence: platform.indexedDB ? {
+          remember: token => rememberSessionToken(platform.indexedDB, token),
+          forget: () => forgetSessionToken(platform.indexedDB),
+        } : undefined,
         replace: url => { if (feedback.active && current === generation) platform.location.replace(url); },
         resetId: () => platform.crypto.randomUUID(),
       });
