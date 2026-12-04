@@ -5068,6 +5068,18 @@ describe('UI persistence and transport wiring', () => {
     await vi.waitFor(() => expect(mocks.player.advance).toHaveBeenCalledOnce());
   });
 
+  it('starts the routine from a stopped walk-in without playing walk-in music first', async () => {
+    await open(); button(t('teach')).click();
+    await vi.waitFor(() => expect(button(t('startClass')).disabled).toBe(false));
+    emit({ ...playback, status: 'idle', phase: 'walk-in', nextPhase: 'routine', canAdvance: true, phaseTrackTitle: 'Lobby' });
+    const advance = button(t('advancePhase', { phase: t('phaseRoutine') }));
+    expect(advance.hidden).toBe(false);
+    expect(advance.disabled).toBe(false);
+    advance.click();
+    await vi.waitFor(() => expect(mocks.player.advance).toHaveBeenCalledOnce());
+    expect(mocks.player.play).not.toHaveBeenCalled();
+  });
+
   it('renders cross-song and filler cue attribution as text, hiding missing or same-song attribution', async () => {
     await open();
     button(t('teach')).click();

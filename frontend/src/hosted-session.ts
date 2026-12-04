@@ -48,6 +48,41 @@ export function deleteHostedDatabase(database: Pick<IDBFactory, 'deleteDatabase'
   });
 }
 
+// Must match rememberedSession in frontend/public/signin.js, which writes the token when
+// "Keep me signed in on this device" is checked; sign-out deletes the database.
+export const rememberedSessionDatabase = 'fitness-session';
+const rememberedSessionStore = 'session';
+const rememberedSessionKey = 'token';
+
+/** Reads the remembered bearer token without creating the database; resolves null on any failure. */
+export function readRememberedSessionToken(database: Pick<IDBFactory, 'open'>, timeoutMs = 3000): Promise<string | null> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      const request = database.open(rememberedSessionDatabase);
+      request.onupgradeneeded = () => { request.transaction?.abort(); };
+      request.onerror = () => finish(null);
+      request.onsuccess = () => {
+        const connection = request.result;
+        try {
+          if (!connection.objectStoreNames.contains(rememberedSessionStore)) { connection.close(); finish(null); return; }
+          const read = connection.transaction(rememberedSessionStore, 'readonly').objectStore(rememberedSessionStore).get(rememberedSessionKey);
+          read.onsuccess = () => {
+            connection.close();
+            finish(typeof read.result === 'string' && /^[A-Za-z0-9_-]{43}$/.test(read.result) ? read.result : null);
+          };
+          read.onerror = () => { connection.close(); finish(null); };
+        } catch { connection.close(); finish(null); }
+      };
+    } catch { finish(null); }
+  });
+}
+
 export interface HostedSessionDependencies {
   fetch: typeof fetch;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -58,6 +93,8 @@ export interface HostedSessionDependencies {
   timeoutMs?: number;
   client?: CloudClient;
   tokenStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  /** Restores a "Keep me signed in" token when this tab has none (e.g. after an app restart). */
+  restoreToken?: () => Promise<string | null>;
 }
 
 export async function establishHostedSession(dependencies: HostedSessionDependencies): Promise<boolean> {
@@ -103,6 +140,17 @@ export async function establishHostedSession(dependencies: HostedSessionDependen
       throw new CloudRequestError('session_changed');
     };
     let session;
+    const tokenStorage = dependencies.tokenStorage;
+    if (tokenStorage && dependencies.restoreToken) {
+      let current: string | null = null;
+      try { current = tokenStorage.getItem(SESSION_TOKEN_STORAGE_KEY); } catch {}
+      if (current === null) {
+        let restored: string | null = null;
+        try { restored = await dependencies.restoreToken(); } catch {}
+        if (invalidated) return false;
+        if (restored) try { tokenStorage.setItem(SESSION_TOKEN_STORAGE_KEY, restored); } catch {}
+      }
+    }
     try { session = await fetchCloudSession(dependencies.fetch, dependencies.timeoutMs, apiOrigin, dependencies.tokenStorage); }
     catch (error) {
       if (invalidated) return false;
@@ -150,6 +198,7 @@ export function startHostedSession(): Promise<boolean> {
     return establishHostedSession({
       fetch: window.fetch.bind(window), storage: window.localStorage, events: window,
       tokenStorage: window.sessionStorage,
+      restoreToken: apiOrigin ? () => readRememberedSessionToken(window.indexedDB) : undefined,
       replace: url => window.location.replace(url),
       deleteDatabase: () => {
         try { window.indexedDB.deleteDatabase('fitness-plex'); } catch {}

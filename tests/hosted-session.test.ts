@@ -6,7 +6,7 @@ import { COOKIE_NAME, derivePassword } from '../api/src/cloud/auth';
 import { LIMITS, type Account } from '../api/src/cloud/config';
 import { BlobConflict, type BlobStore, type StoredBlob } from '../api/src/cloud/store';
 import { decidePrincipal, deleteHostedDatabase, establishHostedSession, hostedDatabase, hostedDenied, hostedIdentityMarker,
-  hostedInvalidationEvent, hostedResetKey, hostedSignIn, hostedUserKey, HostedSessionError,
+  hostedInvalidationEvent, hostedResetKey, hostedSignIn, hostedUserKey, HostedSessionError, readRememberedSessionToken,
   type HostedSessionDependencies } from '../frontend/src/hosted-session';
 import { startApplication } from '../frontend/src/bootstrap';
 import { preferenceKey } from '../frontend/src/theme';
@@ -612,6 +612,8 @@ interface SignInDependencies {
   storage: HostedSessionDependencies['storage'];
   tokenStorage: HostedSessionDependencies['storage'];
   useBearer?: boolean;
+  remember?: boolean;
+  persistence?: { remember(token: string): Promise<void>; forget(): void };
   replace: (url: string) => void;
   resetId: () => string;
   timeoutMs?: number;
@@ -623,8 +625,52 @@ const signin = await import(signinModulePath) as {
   };
   accessKeys: typeof signout.signoutKeys;
   signIn: (dependencies: SignInDependencies) => Promise<void>;
+  rememberSessionToken: (database: IDBFactory, token: string) => Promise<void>;
+  forgetSessionToken: (database: IDBFactory) => void;
   startSignInPage: (owner: Pick<Document, 'getElementById'>, platform: object) => void;
 };
+
+type FakeHandlers = { onsuccess?: (() => void) | null; onerror?: (() => void) | null; oncomplete?: (() => void) | null };
+function memoryIndexedDb() {
+  const databases = new Map<string, Map<string, Map<string, unknown>>>();
+  const later = (target: FakeHandlers, name: 'onsuccess' | 'oncomplete') => queueMicrotask(() => target[name]?.());
+  const connection = (stores: Map<string, Map<string, unknown>>) => ({
+    objectStoreNames: { contains: (store: string) => stores.has(store) },
+    close: () => {},
+    createObjectStore: (store: string) => { stores.set(store, new Map()); },
+    transaction: (store: string) => {
+      const transaction: FakeHandlers & { objectStore(): object } = { objectStore: () => ({
+        put: (value: unknown, key: string) => { stores.get(store)!.set(key, value); later(transaction, 'oncomplete'); },
+        get: (key: string) => {
+          const read: FakeHandlers & { result: unknown } = { result: stores.get(store)!.get(key) };
+          later(read, 'onsuccess');
+          return read;
+        },
+      }) };
+      return transaction;
+    },
+  });
+  const open = (name: string) => {
+    const request: FakeHandlers & { result?: object; transaction?: { abort(): void }; onupgradeneeded?: (() => void) | null } = {};
+    queueMicrotask(() => {
+      let stores = databases.get(name);
+      if (!stores) {
+        let aborted = false;
+        stores = new Map();
+        request.result = connection(stores);
+        request.transaction = { abort: () => { aborted = true; } };
+        request.onupgradeneeded?.();
+        if (aborted) { request.onerror?.(); return; }
+        databases.set(name, stores);
+      }
+      request.result = connection(stores);
+      request.onsuccess?.();
+    });
+    return request;
+  };
+  const deleteDatabase = (name: string) => { databases.delete(name); return {}; };
+  return { databases, factory: { open, deleteDatabase } as unknown as IDBFactory };
+}
 
 describe('access page feedback deadlines', () => {
   afterEach(() => vi.useRealTimers());
@@ -740,6 +786,31 @@ describe('sign-in with real CloudApi handler and synthetic cookie/Blob stores', 
     jar.replies.length = 0;
     return { ...harness, jar, stopAudio, username: 'instructor', password, useBearer: true };
   }
+
+  it('restores a remembered token after an app restart and forgets it when the box is unchecked', async () => {
+    const harness = await admittedCookie();
+    let saved: string | null = null;
+    const persistence = { remember: vi.fn(async (token: string) => { saved = token; }), forget: vi.fn(() => { saved = null; }) };
+    await signin.signIn({ ...harness, remember: true, persistence });
+    expect(saved).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(saved).toBe(harness.tokenStorage.getItem('fitness-cloud-session-token'));
+    harness.jar.setCookie('');
+    harness.tokenStorage.values.clear();
+    const restoreToken = vi.fn(async () => saved);
+    const client = createCloudClient({ fetch: harness.fetch, storage: harness.tokenStorage });
+    expect(await establishHostedSession({ ...harness, client, restoreToken,
+      events: new EventTarget() as HostedSessionDependencies['events'] })).toBe(true);
+    expect(restoreToken).toHaveBeenCalledOnce();
+    expect(harness.jar.replies.at(-1)).toEqual({ path: '/api/auth/session', status: 200 });
+    expect(harness.tokenStorage.getItem('fitness-cloud-session-token')).toBe(saved);
+    expect(await establishHostedSession({ ...harness, restoreToken,
+      client: createCloudClient({ fetch: harness.fetch, storage: harness.tokenStorage }),
+      events: new EventTarget() as HostedSessionDependencies['events'] })).toBe(true);
+    expect(restoreToken).toHaveBeenCalledOnce();
+    await signin.signIn({ ...harness, remember: false, persistence });
+    expect(persistence.forget).toHaveBeenCalledOnce();
+    expect(saved).toBeNull();
+  });
 
   it('uses the tab token without cookies for session, API requests, and server logout', async () => {
     const harness = await admittedCookie();
@@ -1039,6 +1110,31 @@ describe('public custom sign-in', () => {
     expect(harness.storage.setItem).not.toHaveBeenCalled();
   });
 
+  it('still signs in for this tab when the device cannot remember the token', async () => {
+    const harness = signinHarness();
+    const token = 'A'.repeat(43);
+    harness.fetch.mockResolvedValueOnce(response(null, 401)).mockResolvedValueOnce(response({ ...principal(), token }));
+    const persistence = { remember: vi.fn().mockRejectedValue(new Error('quota')), forget: vi.fn() };
+    await signin.signIn({ ...harness, useBearer: true, remember: true, persistence });
+    expect(persistence.remember).toHaveBeenCalledWith(token);
+    expect(persistence.forget).toHaveBeenCalledOnce();
+    expect(harness.tokenStorage.getItem('fitness-cloud-session-token')).toBe(token);
+    expect(harness.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('round-trips a remembered token through IndexedDB without creating the database on read', async () => {
+    const { databases, factory } = memoryIndexedDb();
+    const token = 'B'.repeat(43);
+    expect(await readRememberedSessionToken(factory)).toBeNull();
+    expect(databases.size).toBe(0);
+    await signin.rememberSessionToken(factory, token);
+    expect(await readRememberedSessionToken(factory)).toBe(token);
+    signin.forgetSessionToken(factory);
+    expect(await readRememberedSessionToken(factory)).toBeNull();
+    await expect(signin.rememberSessionToken(factory, 'not-a-token')).rejects.toThrow('remember_failed');
+    expect(databases.size).toBe(0);
+  });
+
   it('does not navigate into the new account when the successful switch cannot be marked', async () => {
     const harness = signinHarness();
     harness.fetch.mockResolvedValueOnce(response()).mockResolvedValueOnce(response(principal('member-b')));
@@ -1092,6 +1188,7 @@ describe('public custom sign-in', () => {
     expect(page).toContain('for="signin-password"');
     expect(page).toContain('type="submit"');
     expect(page).toContain('aria-live="polite"');
+    expect(page).toMatch(/<input id="signin-remember"[^>]*type="checkbox"[^>]*\bchecked\b/);
     for (const name of ['signin.html', 'signout.html', 'access-denied.html']) {
       const text = readFileSync(new URL(`../frontend/public/${name}`, import.meta.url), 'utf8');
       expect(text).toContain("script-src 'self'");
@@ -1131,7 +1228,7 @@ describe('public hosted sign-out purge', () => {
     events.addEventListener(hostedInvalidationEvent, () => order.push('invalidate'));
     const retireWorkers = vi.fn(async () => { order.push('workers'); });
     harness.fetch.mockReset().mockImplementation(async path => {
-      expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex']);
+      expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex', 'fitness-session']);
       expect(harness.storage.getItem(hostedUserKey)).toBeNull();
       expect(harness.names).toEqual(new Set(['unrelated-app']));
       order.push(String(path));
@@ -1145,7 +1242,7 @@ describe('public hosted sign-out purge', () => {
     const harness = signoutHarness();
     harness.fetch.mockReset().mockResolvedValue(response(null, 401));
     await signout.purgeHostedSession(harness);
-    expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex']);
+    expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex', 'fitness-session']);
     expect(harness.fetch).toHaveBeenCalledOnce();
     expect(harness.replace).toHaveBeenCalledWith('/signin.html');
     expect(harness.storage.getItem(hostedUserKey)).toBeNull();
@@ -1156,7 +1253,7 @@ describe('public hosted sign-out purge', () => {
     const harness = signoutHarness();
     harness.fetch.mockReset().mockRejectedValue(new TypeError('offline'));
     await expect(signout.purgeHostedSession(harness)).rejects.toThrow('server_logout_failed');
-    expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex']);
+    expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex', 'fitness-session']);
     expect(harness.storage.getItem(hostedUserKey)).toBeNull();
     expect(harness.storage.getItem(hostedResetKey)).toBe('logout:signout-test');
     expect(harness.replace).not.toHaveBeenCalled();
@@ -1193,7 +1290,7 @@ describe('public hosted sign-out purge', () => {
       expect(url).toBe('/signin.html');
       expect(harness.storage.values).toEqual(new Map([['unrelated-preference', 'keep']]));
       expect(harness.names).toEqual(new Set(['unrelated-app']));
-      expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex']);
+      expect(harness.database.deleteDatabase.mock.calls.map(call => call[0])).toEqual([hostedDatabase, 'fitness-plex', 'fitness-session']);
     });
     await signout.purgeHostedSession(harness);
     expect(harness.storage.setItem).toHaveBeenCalledExactlyOnceWith(hostedResetKey, 'logout:signout-test');

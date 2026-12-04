@@ -388,7 +388,8 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
       state = { ...state, phase: finished ? 'finished' : phase, phaseTrackIndex: current.phaseTrackIndex ?? current.trackIndex,
         phaseTrackTitle: current.kind === 'song' ? sourceTracks[current.trackIndex].title : '',
         nextPhase: finished ? null : nextPhase(phase),
-        canAdvance: running && !finished && phase !== 'routine' && phase !== 'walk-out',
+        canAdvance: !finished && phase !== 'routine' && phase !== 'walk-out'
+          && (running || state.status === 'idle' && (phase === 'walk-in' || phase === 'before')),
       };
       if (phase !== 'routine') {
         state = { ...state, trackIndex: phase === 'walk-in' || phase === 'before' ? 0 : routine.tracks.length - 1,
@@ -1171,6 +1172,33 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     await play();
   }
 
+  // While walk-in or announcements are stopped (cold start), Advance starts the next phase directly,
+  // so the routine can begin without first playing walk-in music. Paused phases still require Resume.
+  async function startNextPhaseAtRest(): Promise<void> {
+    if (!ready || !routine || !classAudio || disposed || pendingNext || running || state.status !== 'idle') return;
+    const now = position();
+    const current = ownerAt(now);
+    const phase = phaseOf(current);
+    if (!current || (phase !== 'walk-in' && phase !== 'before')) return;
+    const target = nextPhase(phase);
+    if (target !== 'before' && target !== 'routine') return;
+    if (phase === 'walk-in' && samePhasePlaylist) {
+      walkOutStart = (current.phaseTrackIndex ?? 0) % classAudio.walkOut!.tracks.length;
+    }
+    cancelScheduled();
+    checkpoint = now;
+    alarmFloor = now;
+    firedAlarms.clear();
+    routineStart = null;
+    routineEnd = null;
+    segments = phasePlan(target, now);
+    state = { ...initialState(), ducked: state.ducked, beepsMuted: state.beepsMuted };
+    if (context?.state === 'running') void context.suspend().catch(() => undefined);
+    project();
+    emit();
+    await play();
+  }
+
   async function seek(seconds: number): Promise<void> {
     if (disposed) throw new Error('player_disposed');
     if (!ready || !routine) throw new Error('routine_not_ready');
@@ -1412,7 +1440,7 @@ export function createPlayer(): Player & { advance(): Promise<void>; previous():
     },
     play,
     unload,
-    advance: () => requestNext(true),
+    advance: () => running ? requestNext(true) : startNextPhaseAtRest(),
     seek,
     skipToTrack,
     updateCues,

@@ -221,9 +221,9 @@ svg { flex: none; }
 .progress { position: relative; height: var(--progress-height, 64px); background: var(--progress-track); overflow: hidden; border: 1px solid var(--control-border); border-radius: 4px; }
 .progress-fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); width: 0; }
 .progress-waveform { display: none; position: absolute; inset: 0; inline-size: 100%; block-size: 100%; fill: var(--muted); pointer-events: none; }
-.class-mode .progress.has-waveform .progress-waveform { display: block; }
+.progress.has-waveform .progress-waveform { display: block; }
 .progress-waveform-played { fill: var(--accent); clip-path: inset(0 calc(100% - var(--waveform-progress, 0%)) 0 0); }
-.class-mode .progress.has-waveform .progress-fill { background: transparent; box-shadow: inset -2px 0 var(--text); pointer-events: none; }
+.progress.has-waveform .progress-fill { background: transparent; box-shadow: inset -2px 0 var(--text); pointer-events: none; }
 .cue-markers { position: absolute; inset: 0; }
 .cue-marker { position: absolute; block-size: 100%; inline-size: 2px; background: var(--marker); box-shadow: 0 0 0 1px var(--marker-outline); }
 .cue-marker::before { content: ''; position: absolute; top: 6px; left: -3px; width: 8px; height: 8px; border: 1px solid var(--marker-outline); background: var(--marker); border-radius: 50%; }
@@ -753,8 +753,8 @@ input[type='range'] { inline-size: 100%; min-inline-size: 0; height: 44px; margi
 @media (forced-colors: active) {
   .button, input, select, textarea, .progress { border-color: ButtonText; }
   .progress-fill { background: Highlight; }
-  .class-mode .progress.has-waveform .progress-waveform { display: none; }
-  .class-mode .progress.has-waveform .progress-fill { background: Highlight; box-shadow: none; }
+  .progress.has-waveform .progress-waveform { display: none; }
+  .progress.has-waveform .progress-fill { background: Highlight; box-shadow: none; }
   .cue-marker, .cue-marker::before { background: CanvasText; border-color: Canvas; }
   .button.swatch { background: Canvas; border-color: ButtonText; color: ButtonText; }
   .button.swatch[aria-pressed='true'] { outline-color: Highlight; }

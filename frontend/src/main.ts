@@ -2561,7 +2561,7 @@ function syncAvailability(): void {
     next.hidden = !!state.phase && !['routine', 'walk-in', 'walk-out'].includes(state.phase);
     previous.hidden = !!state.phase && ['before', 'after'].includes(state.phase);
     advance.hidden = !state.phase || !state.nextPhase || state.phase === 'routine' || !player.advance;
-    advance.disabled = busy || !state.canAdvance || state.status === 'paused' || !['playing', 'filler'].includes(state.status);
+    advance.disabled = busy || !state.canAdvance || state.status === 'paused';
     const advanceLabel = t('advancePhase', { phase: phaseLabel(state.nextPhase ?? 'routine') });
     advance.title = advanceLabel; advance.setAttribute('aria-label', advanceLabel);
     const label = advance.querySelector('span'); if (label) label.textContent = advanceLabel;
